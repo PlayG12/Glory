@@ -1,0 +1,24 @@
+{
+  "configurations": [
+    {
+      "name": "Glory (MSVC x64)",
+      "includePath": [
+        "${workspaceFolder}/src/shared/include",
+        "${workspaceFolder}/src/engine/include",
+        "${workspaceFolder}/src/**",
+        "D:/Libraries/SDL3-temp/SDL3-3.4.12/include",
+        "D:/Libraries/enet-temp/enet-master/include"
+      ],
+      "defines": [
+        "_DEBUG",
+        "UNICODE",
+        "_UNICODE"
+      ],
+      "compilerPath": "C:/Program Files/Microsoft Visual Studio/2022/Community/VC/Tools/MSVC/14.44.35207/bin/Hostx64/x64/cl.exe",
+      "cStandard": "c17",
+      "cppStandard": "c++20",
+      "intelliSenseMode": "windows-msvc-x64"
+    }
+  ],
+  "version": 4
+}
