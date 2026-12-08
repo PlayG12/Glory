@@ -16,6 +16,7 @@
 #include "glory/engine/text.h"
 #include "glory/shared/config.h"
 #include "glory/shared/protocol.h"
+#include "glory/shared/stats.h"
 
 #include <SDL3/SDL.h>
 
@@ -41,6 +42,8 @@ Options parse_args(int argc, char** argv) {
 
 enum class AppState {
     Menu,
+    CharacterSelect,
+    CharacterDetail,
     Range,
 };
 
@@ -97,6 +100,170 @@ void fill_rounded_rect(glory::Renderer& renderer, const MenuRect& rect, float ra
     renderer.fill_circle(rect.x + rect.width - r, rect.y + r, r, color);
     renderer.fill_circle(rect.x + r, rect.y + rect.height - r, r, color);
     renderer.fill_circle(rect.x + rect.width - r, rect.y + rect.height - r, r, color);
+}
+
+// ---------- 角色页面 ----------
+
+struct CharacterCardInfo {
+    const char* name;
+    const char* subtitle;
+    const char* hint;
+    bool available;
+};
+
+constexpr CharacterCardInfo kCharacterCards[] = {
+    {"格洛里恩", "力量 · 智识", "查看详情", true},
+    {"待定角色", "即将登场", "敬请期待", false},
+    {"待定角色", "即将登场", "敬请期待", false},
+    {"待定角色", "即将登场", "敬请期待", false},
+};
+constexpr int kCharacterCardCount =
+    static_cast<int>(sizeof(kCharacterCards) / sizeof(kCharacterCards[0]));
+
+constexpr float kCharacterCardWidth = 250.0f;
+constexpr float kCharacterCardHeight = 360.0f;
+constexpr float kCharacterCardGap = 36.0f;
+constexpr float kCharacterCardTop = 190.0f;
+
+MenuRect character_card_rect(int index) {
+    const float total = static_cast<float>(kCharacterCardCount) * kCharacterCardWidth +
+                        static_cast<float>(kCharacterCardCount - 1) * kCharacterCardGap;
+    const float x0 = (glory::config::kWorldWidth - total) * 0.5f;
+    return {x0 + static_cast<float>(index) * (kCharacterCardWidth + kCharacterCardGap),
+            kCharacterCardTop, kCharacterCardWidth, kCharacterCardHeight};
+}
+
+MenuRect back_button_rect() {
+    return {24.0f, 22.0f, 96.0f, 42.0f};
+}
+
+// 技能说明：图标类型 0 普通攻击，1 主要技能，2 次要技能，3 核心技能
+struct SkillDescription {
+    const char* name;
+    const char* line1;
+    const char* line2;
+    glory::Color accent;
+    int icon;
+};
+
+constexpr SkillDescription kSkillDescriptions[] = {
+    {"普通攻击", "向面朝方向挥出 150° 火焰横扫，刀锋实际扫过目标",
+     "（覆盖其半径 1/3）即造成伤害，冷却 0.8 秒。", {220, 230, 245, 255}, 0},
+    {"炽焰法阵", "在鼠标位置召唤半径 1.4 米的火焰法阵，最远 5 米，",
+     "对法阵内所有目标造成伤害，冷却 5 秒。", {255, 150, 60, 255}, 1},
+    {"流光冲袭", "朝面朝方向冲刺 4 米，撞击路径上的目标造成伤害，",
+     "拖尾为白色流光，冷却 4 秒。", {170, 225, 255, 255}, 2},
+    {"怒焰潮涌", "以自身为中心爆发半径 1.2 米的深色火焰，",
+     "火焰自内向外如海浪般层层喷发，冷却 6 秒。", {255, 95, 55, 255}, 3},
+};
+constexpr int kSkillDescriptionCount =
+    static_cast<int>(sizeof(kSkillDescriptions) / sizeof(kSkillDescriptions[0]));
+
+// 角色详情页中间的技能图标布局，点击与绘制共用同一套坐标
+constexpr float kDetailCenterX = 356.0f;
+constexpr float kDetailCenterWidth = 580.0f;
+constexpr float kDetailIconRadius = 40.0f;
+constexpr float kDetailIconCenterY = 194.0f;
+
+glory::Vec2 detail_skill_icon_center(int index) {
+    const float column_width = kDetailCenterWidth / 4.0f;
+    return {kDetailCenterX + column_width * (static_cast<float>(index) + 0.5f),
+            kDetailIconCenterY};
+}
+
+// 技能图标：统一的圆形徽章，不同技能使用不同纹样与配色
+void draw_skill_icon(glory::Renderer& renderer, glory::Vec2 center, float radius, int kind,
+                     const glory::Color& accent) {
+    constexpr float kPi2 = 6.28318530718f;
+    renderer.fill_circle(center.x, center.y, radius, {15, 19, 28, 255});
+    renderer.draw_circle(center.x, center.y, radius, accent, 48);
+    renderer.draw_circle(center.x, center.y, radius - 4.5f, {42, 48, 62, 220}, 48);
+
+    const float r = radius - 12.0f;
+    if (kind == 0) {
+        // 通用普通攻击图标：剑
+        constexpr float kInvSqrt2 = 0.70710678f;
+        const glory::Vec2 direction{kInvSqrt2, -kInvSqrt2};
+        const glory::Vec2 perpendicular{kInvSqrt2, kInvSqrt2};
+        const glory::Vec2 tip = center + direction * r;
+        const glory::Vec2 hilt = center - direction * (r * 0.55f);
+        for (int i = -1; i <= 1; ++i) {
+            const glory::Vec2 offset = perpendicular * (static_cast<float>(i) * 1.6f);
+            renderer.draw_line(tip.x + offset.x, tip.y + offset.y, hilt.x + offset.x,
+                               hilt.y + offset.y, accent);
+        }
+        const glory::Vec2 guard = hilt - direction * 6.0f;
+        renderer.draw_line(guard.x - perpendicular.x * 13.0f,
+                           guard.y - perpendicular.y * 13.0f,
+                           guard.x + perpendicular.x * 13.0f,
+                           guard.y + perpendicular.y * 13.0f, accent);
+        const glory::Vec2 pommel = guard - direction * 12.0f;
+        renderer.draw_line(guard.x, guard.y, pommel.x, pommel.y, accent);
+        renderer.fill_circle(pommel.x, pommel.y, 3.0f, accent);
+    } else if (kind == 1) {
+        // 法阵：同心圆 + 环绕火舌
+        renderer.draw_circle(center.x, center.y, r * 0.85f, accent, 40);
+        renderer.draw_circle(center.x, center.y, r * 0.58f, accent, 32);
+        renderer.fill_circle(center.x, center.y, r * 0.16f, accent);
+        for (int i = 0; i < 8; ++i) {
+            const float angle = kPi2 * static_cast<float>(i) / 8.0f;
+            const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
+            const glory::Vec2 perpendicular{-direction.y, direction.x};
+            const glory::Vec2 base = center + direction * (r * 0.88f);
+            const glory::Vec2 tip = center + direction * (r * 1.12f);
+            renderer.fill_triangle(tip.x, tip.y, base.x + perpendicular.x * 4.0f,
+                                   base.y + perpendicular.y * 4.0f,
+                                   base.x - perpendicular.x * 4.0f,
+                                   base.y - perpendicular.y * 4.0f, accent);
+        }
+    } else if (kind == 2) {
+        // 冲刺：饱满的前进箭头 + 速度线
+        const auto thick_line = [&renderer, &accent](glory::Vec2 from, glory::Vec2 to,
+                                                     float half_width) {
+            const glory::Vec2 delta = to - from;
+            const float length = delta.length();
+            if (length <= 0.001f) {
+                return;
+            }
+            const glory::Vec2 direction = delta * (1.0f / length);
+            const glory::Vec2 perpendicular{-direction.y, direction.x};
+            const glory::Vec2 a = from + perpendicular * half_width;
+            const glory::Vec2 b = from - perpendicular * half_width;
+            const glory::Vec2 c = to + perpendicular * half_width;
+            const glory::Vec2 d = to - perpendicular * half_width;
+            renderer.fill_triangle(a.x, a.y, b.x, b.y, c.x, c.y, accent);
+            renderer.fill_triangle(b.x, b.y, d.x, d.y, c.x, c.y, accent);
+        };
+
+        thick_line({center.x - r * 0.78f, center.y - r * 0.34f},
+                   {center.x - r * 0.24f, center.y - r * 0.34f}, r * 0.07f);
+        thick_line({center.x - r * 0.78f, center.y + r * 0.34f},
+                   {center.x - r * 0.24f, center.y + r * 0.34f}, r * 0.07f);
+
+        const glory::Vec2 tip{center.x + r * 0.72f, center.y};
+        const glory::Vec2 upper{center.x - r * 0.10f, center.y - r * 0.58f};
+        const glory::Vec2 lower{center.x - r * 0.10f, center.y + r * 0.58f};
+        const glory::Vec2 notch{center.x + r * 0.12f, center.y};
+        renderer.fill_triangle(tip.x, tip.y, upper.x, upper.y, notch.x, notch.y, accent);
+        renderer.fill_triangle(tip.x, tip.y, notch.x, notch.y, lower.x, lower.y, accent);
+    } else {
+        // 爆发：同心波环 + 放射线
+        for (int ring = 0; ring < 3; ++ring) {
+            const float ring_radius = r * (0.32f + 0.22f * static_cast<float>(ring));
+            const auto alpha = static_cast<uint8_t>(230 - ring * 65);
+            renderer.draw_circle(center.x, center.y, ring_radius,
+                                 {accent.r, accent.g, accent.b, alpha}, 40);
+        }
+        renderer.fill_circle(center.x, center.y, r * 0.14f, accent);
+        for (int i = 0; i < 8; ++i) {
+            const float angle = kPi2 * static_cast<float>(i) / 8.0f;
+            const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
+            const glory::Vec2 from = center + direction * (r * 0.78f);
+            const glory::Vec2 to = center + direction * (r * 0.98f);
+            renderer.draw_line(from.x, from.y, to.x, to.y,
+                               {accent.r, accent.g, accent.b, 190});
+        }
+    }
 }
 
 struct PlayerView {
@@ -629,6 +796,17 @@ struct SkillAnim {
     float elapsed = 0.0f;
 };
 
+// 技能瞄准状态：按下技能键进入瞄准，再按鼠标左键释放
+enum class AimSkill {
+    None,
+    SkillQ,
+    SkillE,
+    SkillR,
+};
+
+// 双击技能键的判定间隔（毫秒）
+constexpr uint64_t kSkillDoubleTapMs = 300;
+
 float skill_fx_duration(glory::net::ActionType action) {
     switch (action) {
     case glory::net::ActionType::SkillE:
@@ -1021,25 +1199,43 @@ private:
     void handle_net_event(const glory::NetEvent& event);
     void apply_snapshot(const glory::net::Snapshot& snapshot);
     void send_action(glory::net::ActionType action_type);
+    void handle_skill_key(AimSkill skill);
+    bool skill_ready(AimSkill skill) const;
+    void start_skill_cooldown(AimSkill skill);
+    void tick_skill_cooldowns(float dt);
+    void begin_aiming(AimSkill skill);
+    void cancel_aiming();
+    void cast_aimed_skill();
+    void draw_skill_indicator();
     void update(float dt);
     void update_menu(float dt);
     void render();
     void render_menu();
+    void render_character_select();
+    void render_character_detail();
+    void draw_back_button(float mouse_x, float mouse_y);
+    void draw_toast_overlay();
     void refresh_title(float dt);
     void enter_range();
     void leave_range(const char* reason = nullptr);
+    void enter_character_select();
+    void enter_character_detail();
     void handle_menu_click(float x, float y);
+    void handle_character_select_click(float x, float y);
+    void handle_character_detail_click(float x, float y);
     void show_toast(const char* text);
 
     glory::Renderer renderer_;
     glory::TextRenderer title_font_;
     glory::TextRenderer ui_font_;
+    glory::TextRenderer body_font_;
     glory::NetHost net_;
 
     Options options_;
     AppState state_ = AppState::Menu;
     float menu_time_ = 0.0f;
     int hovered_menu_index_ = -1;
+    int selected_skill_index_ = 0;
     std::string toast_;
     float toast_timer_ = 0.0f;
 
@@ -1053,6 +1249,12 @@ private:
     uint32_t server_peer_id_ = 0;
     uint32_t input_seq_ = 0;
     float local_aim_angle_ = 0.0f;
+    AimSkill aiming_skill_ = AimSkill::None;
+    AimSkill last_skill_key_ = AimSkill::None;
+    uint64_t last_skill_key_ms_ = 0;
+    float skill_cooldown_q_ = 0.0f;
+    float skill_cooldown_e_ = 0.0f;
+    float skill_cooldown_r_ = 0.0f;
     bool connected_ = false;
     bool connecting_ = false;
     bool running_ = true;
@@ -1082,6 +1284,11 @@ bool GameClient::initialize(const Options& options) {
         glory::log_error("界面字体加载失败");
         return false;
     }
+    if (!body_font_.load(renderer_.handle(), "C:/Windows/Fonts/msyh.ttc", 20.0f) &&
+        !body_font_.load(renderer_.handle(), "C:/Windows/Fonts/simhei.ttf", 20.0f)) {
+        glory::log_error("正文字体加载失败");
+        return false;
+    }
 
     // 主界面也保持与服务器的连接，以便实时接收全服广播（如主界面附加特效）
     if (net_.start_client() && net_.connect(options_.host.c_str(), options_.port)) {
@@ -1103,6 +1310,7 @@ bool GameClient::initialize(const Options& options) {
 void GameClient::shutdown() {
     title_font_.destroy();
     ui_font_.destroy();
+    body_font_.destroy();
     net_.stop();
     renderer_.destroy();
 }
@@ -1116,26 +1324,55 @@ int GameClient::run() {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
                 running_ = false;
-            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-                       event.button.button == SDL_BUTTON_LEFT) {
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 if (state_ == AppState::Range) {
-                    send_action(glory::net::ActionType::NormalAttack);
-                } else {
+                    if (event.button.button == SDL_BUTTON_LEFT) {
+                        // 瞄准状态下左键释放技能，否则为普通攻击
+                        if (aiming_skill_ != AimSkill::None) {
+                            cast_aimed_skill();
+                        } else {
+                            send_action(glory::net::ActionType::NormalAttack);
+                        }
+                    } else if (event.button.button == SDL_BUTTON_RIGHT) {
+                        // 右键取消瞄准
+                        cancel_aiming();
+                    }
+                } else if (state_ == AppState::CharacterSelect) {
+                    if (event.button.button == SDL_BUTTON_LEFT) {
+                        handle_character_select_click(event.button.x, event.button.y);
+                    }
+                } else if (state_ == AppState::CharacterDetail) {
+                    if (event.button.button == SDL_BUTTON_LEFT) {
+                        handle_character_detail_click(event.button.x, event.button.y);
+                    }
+                } else if (event.button.button == SDL_BUTTON_LEFT) {
                     handle_menu_click(event.button.x, event.button.y);
                 }
             } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 if (state_ == AppState::Range) {
                     if (event.key.key == SDLK_ESCAPE) {
-                        leave_range();
+                        if (aiming_skill_ != AimSkill::None) {
+                            cancel_aiming();
+                        } else {
+                            leave_range();
+                        }
                     } else if (event.key.key == SDLK_Q) {
-                        send_action(glory::net::ActionType::SkillQ);
+                        handle_skill_key(AimSkill::SkillQ);
                     } else if (event.key.key == SDLK_E) {
-                        send_action(glory::net::ActionType::SkillE);
+                        handle_skill_key(AimSkill::SkillE);
                     } else if (event.key.key == SDLK_R) {
-                        send_action(glory::net::ActionType::SkillR);
+                        handle_skill_key(AimSkill::SkillR);
                     }
                 } else if (event.key.key == SDLK_ESCAPE) {
-                    running_ = false;
+                    if (state_ == AppState::CharacterDetail) {
+                        state_ = AppState::CharacterSelect;
+                        renderer_.set_title("Glory | 选择角色");
+                    } else if (state_ == AppState::CharacterSelect) {
+                        state_ = AppState::Menu;
+                        renderer_.set_title("Glory");
+                    } else {
+                        running_ = false;
+                    }
                 }
             }
         }
@@ -1156,12 +1393,23 @@ int GameClient::run() {
         previous = now;
         delta_time = std::clamp(delta_time, 0.0f, 0.1f);
 
+        // 冷却在主界面与靶场都持续推进，与服务器保持一致
+        tick_skill_cooldowns(delta_time);
+
+        if (toast_timer_ > 0.0f) {
+            toast_timer_ = (std::max)(0.0f, toast_timer_ - delta_time);
+        }
+
         if (state_ == AppState::Menu) {
             update_menu(delta_time);
             render_menu();
-        } else {
+        } else if (state_ == AppState::Range) {
             update(delta_time);
             render();
+        } else if (state_ == AppState::CharacterSelect) {
+            render_character_select();
+        } else {
+            render_character_detail();
         }
     }
 
@@ -1320,6 +1568,9 @@ void GameClient::leave_range(const char* reason) {
 
     attack_animations_.clear();
     skill_animations_.clear();
+    aiming_skill_ = AimSkill::None;
+    last_skill_key_ = AimSkill::None;
+    last_skill_key_ms_ = 0;
     input_accumulator_ = 0.0f;
     state_ = AppState::Menu;
     renderer_.set_title("Glory");
@@ -1347,8 +1598,10 @@ void GameClient::handle_menu_click(float x, float y) {
         case MenuAction::Quit:
             running_ = false;
             break;
-        case MenuAction::Lobby:
         case MenuAction::Character:
+            enter_character_select();
+            break;
+        case MenuAction::Lobby:
             show_toast("敬请期待");
             break;
         }
@@ -1358,9 +1611,6 @@ void GameClient::handle_menu_click(float x, float y) {
 
 void GameClient::update_menu(float dt) {
     menu_time_ += dt;
-    if (toast_timer_ > 0.0f) {
-        toast_timer_ = (std::max)(0.0f, toast_timer_ - dt);
-    }
 
     float mouse_x = 0.0f;
     float mouse_y = 0.0f;
@@ -1461,21 +1711,313 @@ void GameClient::render_menu() {
         ui_font_.draw_text(kMenuEntries[i].label, label_x, label_y, label_color);
     }
 
-    // 提示文字
-    if (toast_timer_ > 0.0f && !toast_.empty()) {
-        const float fade = (std::min)(1.0f, toast_timer_ / 0.4f);
-        const float text_width = ui_font_.measure_text(toast_.c_str());
-        const float text_x = (kWidth - text_width) * 0.5f;
-        const float text_y = 646.0f;
+    draw_toast_overlay();
 
-        fill_rounded_rect(renderer_,
-                          {text_x - 18.0f, text_y - 8.0f, text_width + 36.0f,
-                           ui_font_.line_height() + 16.0f},
-                          10.0f, {16, 18, 26, static_cast<uint8_t>(190.0f * fade)});
-        ui_font_.draw_text(toast_.c_str(), text_x, text_y,
-                           {255, 190, 120, static_cast<uint8_t>(255.0f * fade)});
+    renderer_.present();
+}
+
+void GameClient::draw_toast_overlay() {
+    if (toast_timer_ <= 0.0f || toast_.empty()) {
+        return;
     }
 
+    constexpr float kWidth = glory::config::kWorldWidth;
+    const float fade = (std::min)(1.0f, toast_timer_ / 0.4f);
+    const float text_width = ui_font_.measure_text(toast_.c_str());
+    const float text_x = (kWidth - text_width) * 0.5f;
+    const float text_y = 646.0f;
+
+    fill_rounded_rect(renderer_,
+                      {text_x - 18.0f, text_y - 8.0f, text_width + 36.0f,
+                       ui_font_.line_height() + 16.0f},
+                      10.0f, {16, 18, 26, static_cast<uint8_t>(190.0f * fade)});
+    ui_font_.draw_text(toast_.c_str(), text_x, text_y,
+                       {255, 190, 120, static_cast<uint8_t>(255.0f * fade)});
+}
+
+void GameClient::enter_character_select() {
+    state_ = AppState::CharacterSelect;
+    renderer_.set_title("Glory | 选择角色");
+    toast_timer_ = 0.0f;
+}
+
+void GameClient::enter_character_detail() {
+    state_ = AppState::CharacterDetail;
+    selected_skill_index_ = 0;
+    renderer_.set_title("Glory | 格洛里恩");
+}
+
+void GameClient::handle_character_select_click(float x, float y) {
+    if (point_in_rect(x, y, back_button_rect())) {
+        state_ = AppState::Menu;
+        renderer_.set_title("Glory");
+        toast_timer_ = 0.0f;
+        return;
+    }
+
+    for (int i = 0; i < kCharacterCardCount; ++i) {
+        if (!point_in_rect(x, y, character_card_rect(i))) {
+            continue;
+        }
+        if (kCharacterCards[i].available) {
+            enter_character_detail();
+        } else {
+            show_toast("敬请期待");
+        }
+        return;
+    }
+}
+
+void GameClient::handle_character_detail_click(float x, float y) {
+    if (point_in_rect(x, y, back_button_rect())) {
+        state_ = AppState::CharacterSelect;
+        renderer_.set_title("Glory | 选择角色");
+        toast_timer_ = 0.0f;
+        return;
+    }
+
+    // 点击技能图标，切换到对应的技能说明
+    const glory::Vec2 click{x, y};
+    for (int i = 0; i < kSkillDescriptionCount; ++i) {
+        if ((click - detail_skill_icon_center(i)).length() <= kDetailIconRadius + 12.0f) {
+            selected_skill_index_ = i;
+            return;
+        }
+    }
+}
+
+void GameClient::draw_back_button(float mouse_x, float mouse_y) {
+    const MenuRect rect = back_button_rect();
+    const bool hovered = point_in_rect(mouse_x, mouse_y, rect);
+    const glory::Color border =
+        hovered ? glory::Color{236, 192, 110, 255} : glory::Color{86, 96, 118, 220};
+    const glory::Color fill =
+        hovered ? glory::Color{42, 50, 68, 245} : glory::Color{24, 28, 40, 230};
+    const glory::Color foreground =
+        hovered ? glory::Color{255, 236, 200, 255} : glory::Color{200, 208, 224, 255};
+
+    fill_rounded_rect(renderer_,
+                      {rect.x - 1.0f, rect.y - 1.0f, rect.width + 2.0f, rect.height + 2.0f},
+                      11.0f, border);
+    fill_rounded_rect(renderer_, rect, 10.0f, fill);
+
+    const float arrow_x = rect.x + 26.0f;
+    const float arrow_y = rect.y + rect.height * 0.5f;
+    renderer_.draw_line(arrow_x + 6.0f, arrow_y - 7.0f, arrow_x - 1.0f, arrow_y, foreground);
+    renderer_.draw_line(arrow_x - 1.0f, arrow_y, arrow_x + 6.0f, arrow_y + 7.0f, foreground);
+    body_font_.draw_text("返回", rect.x + 40.0f,
+                         rect.y + (rect.height - body_font_.line_height()) * 0.5f, foreground);
+}
+
+void GameClient::render_character_select() {
+    constexpr float kWidth = glory::config::kWorldWidth;
+
+    renderer_.clear({8, 10, 16, 255});
+    renderer_.draw_glow(kWidth * 0.5f, 120.0f, 520.0f, {255, 150, 70, 26});
+
+    const char* title = "选择角色";
+    const float title_width = ui_font_.measure_text(title);
+    ui_font_.draw_text(title, (kWidth - title_width) * 0.5f, 44.0f, {255, 238, 205, 255});
+    const char* subtitle = "请选择要查看的角色";
+    const float subtitle_width = body_font_.measure_text(subtitle);
+    body_font_.draw_text(subtitle, (kWidth - subtitle_width) * 0.5f, 92.0f,
+                         {138, 148, 168, 255});
+
+    float mouse_x = 0.0f;
+    float mouse_y = 0.0f;
+    SDL_GetMouseState(&mouse_x, &mouse_y);
+    draw_back_button(mouse_x, mouse_y);
+
+    for (int i = 0; i < kCharacterCardCount; ++i) {
+        const MenuRect card = character_card_rect(i);
+        const bool hovered = point_in_rect(mouse_x, mouse_y, card);
+        const bool available = kCharacterCards[i].available;
+        const glory::Color border = hovered && available
+                                        ? glory::Color{236, 192, 110, 255}
+                                        : glory::Color{70, 80, 100, 220};
+        const glory::Color fill = hovered && available ? glory::Color{40, 48, 64, 245}
+                                                       : glory::Color{22, 26, 38, 232};
+
+        fill_rounded_rect(renderer_,
+                          {card.x - 1.0f, card.y - 1.0f, card.width + 2.0f,
+                           card.height + 2.0f},
+                          15.0f, border);
+        fill_rounded_rect(renderer_, card, 14.0f, fill);
+
+        const float center_x = card.x + card.width * 0.5f;
+        const float avatar_y = card.y + 108.0f;
+        if (available) {
+            renderer_.draw_glow(center_x, avatar_y, 92.0f, {90, 170, 255, 40});
+            renderer_.fill_circle(center_x, avatar_y, 54.0f, {90, 170, 255, 255});
+            renderer_.draw_circle(center_x, avatar_y, 54.0f, {235, 245, 255, 255}, 48);
+            renderer_.draw_circle(center_x, avatar_y, 40.0f, {190, 220, 255, 160}, 40);
+        } else {
+            renderer_.fill_circle(center_x, avatar_y, 54.0f, {38, 42, 54, 255});
+            renderer_.draw_circle(center_x, avatar_y, 54.0f, {80, 88, 104, 255}, 48);
+            const char* question = "?";
+            const float question_width = ui_font_.measure_text(question);
+            ui_font_.draw_text(question, center_x - question_width * 0.5f,
+                               avatar_y - ui_font_.line_height() * 0.5f,
+                               {96, 104, 120, 255});
+        }
+
+        const glory::Color name_color =
+            available ? glory::Color{240, 244, 252, 255} : glory::Color{120, 128, 145, 255};
+        const float name_width = ui_font_.measure_text(kCharacterCards[i].name);
+        ui_font_.draw_text(kCharacterCards[i].name, center_x - name_width * 0.5f,
+                           card.y + 186.0f, name_color);
+
+        const float card_subtitle_width = body_font_.measure_text(kCharacterCards[i].subtitle);
+        body_font_.draw_text(kCharacterCards[i].subtitle,
+                             center_x - card_subtitle_width * 0.5f, card.y + 232.0f,
+                             {132, 142, 160, 255});
+
+        renderer_.fill_rect(card.x + 32.0f, card.y + 286.0f, card.width - 64.0f, 1.0f,
+                            {60, 68, 86, 220});
+
+        const glory::Color hint_color =
+            available ? (hovered ? glory::Color{255, 206, 130, 255}
+                                 : glory::Color{214, 176, 108, 230})
+                      : glory::Color{96, 104, 120, 200};
+        const float hint_width = body_font_.measure_text(kCharacterCards[i].hint);
+        body_font_.draw_text(kCharacterCards[i].hint, center_x - hint_width * 0.5f,
+                             card.y + 312.0f, hint_color);
+    }
+
+    draw_toast_overlay();
+    renderer_.present();
+}
+
+void GameClient::render_character_detail() {
+    constexpr float kWidth = glory::config::kWorldWidth;
+
+    renderer_.clear({8, 10, 16, 255});
+    renderer_.draw_glow(kWidth * 0.5f, 120.0f, 520.0f, {255, 150, 70, 22});
+
+    float mouse_x = 0.0f;
+    float mouse_y = 0.0f;
+    SDL_GetMouseState(&mouse_x, &mouse_y);
+    draw_back_button(mouse_x, mouse_y);
+
+    const char* title = "角色详情";
+    const float title_width = ui_font_.measure_text(title);
+    ui_font_.draw_text(title, (kWidth - title_width) * 0.5f, 44.0f, {255, 238, 205, 255});
+
+    const auto draw_panel = [this](const MenuRect& panel) {
+        fill_rounded_rect(renderer_,
+                          {panel.x - 1.0f, panel.y - 1.0f, panel.width + 2.0f,
+                           panel.height + 2.0f},
+                          13.0f, {70, 80, 100, 220});
+        fill_rounded_rect(renderer_, panel, 12.0f, {22, 26, 38, 235});
+    };
+
+    const MenuRect left{36.0f, 112.0f, 300.0f, 566.0f};
+    const MenuRect center{356.0f, 112.0f, 580.0f, 566.0f};
+    const MenuRect right{956.0f, 112.0f, 288.0f, 566.0f};
+    draw_panel(left);
+    draw_panel(center);
+    draw_panel(right);
+
+    // 左侧：角色基础数据
+    const auto& definition = glory::stats::gloryn();
+    const auto character_stats = glory::stats::compute_character_stats(definition);
+    const float left_center = left.x + left.width * 0.5f;
+
+    renderer_.draw_glow(left_center, left.y + 92.0f, 96.0f, {90, 170, 255, 42});
+    renderer_.fill_circle(left_center, left.y + 92.0f, 52.0f, {90, 170, 255, 255});
+    renderer_.draw_circle(left_center, left.y + 92.0f, 52.0f, {235, 245, 255, 255}, 48);
+
+    const float name_width = ui_font_.measure_text(definition.name);
+    ui_font_.draw_text(definition.name, left_center - name_width * 0.5f, left.y + 158.0f,
+                       {240, 244, 252, 255});
+    const char* role_text = "主属性 力量 · 副属性 智识";
+    const float role_width = body_font_.measure_text(role_text);
+    body_font_.draw_text(role_text, left_center - role_width * 0.5f, left.y + 204.0f,
+                         {150, 160, 180, 255});
+
+    renderer_.fill_rect(left.x + 24.0f, left.y + 244.0f, left.width - 48.0f, 1.0f,
+                        {60, 68, 86, 220});
+
+    struct StatRow {
+        const char* label;
+        float value;
+    };
+    const StatRow rows[] = {
+        {"生命上限", character_stats.max_health},
+        {"法力上限", character_stats.max_mana},
+        {"攻击力", character_stats.attack_power},
+        {"防御力", character_stats.defense_power},
+        {"移动速度", character_stats.move_speed},
+    };
+    float row_y = left.y + 272.0f;
+    for (const StatRow& row : rows) {
+        body_font_.draw_text(row.label, left.x + 30.0f, row_y, {168, 176, 194, 255});
+        char value_text[32] = {};
+        std::snprintf(value_text, sizeof(value_text), "%.0f", static_cast<double>(row.value));
+        const float value_width = body_font_.measure_text(value_text);
+        body_font_.draw_text(value_text, left.x + left.width - 30.0f - value_width, row_y,
+                             {245, 232, 205, 255});
+        row_y += 44.0f;
+    }
+
+    // 中间：技能图标，点击图标切换下方说明
+    for (int i = 0; i < kSkillDescriptionCount; ++i) {
+        const glory::Vec2 icon_center = detail_skill_icon_center(i);
+        const bool selected = i == selected_skill_index_;
+        const bool hovered =
+            (glory::Vec2{mouse_x, mouse_y} - icon_center).length() <= kDetailIconRadius + 8.0f;
+
+        if (selected) {
+            renderer_.draw_glow(icon_center.x, icon_center.y, kDetailIconRadius * 2.2f,
+                                {kSkillDescriptions[i].accent.r, kSkillDescriptions[i].accent.g,
+                                 kSkillDescriptions[i].accent.b, 34});
+        }
+        draw_skill_icon(renderer_, icon_center, kDetailIconRadius,
+                        kSkillDescriptions[i].icon, kSkillDescriptions[i].accent);
+        if (selected) {
+            renderer_.draw_circle(icon_center.x, icon_center.y, kDetailIconRadius + 4.0f,
+                                  kSkillDescriptions[i].accent, 48);
+        } else if (hovered) {
+            renderer_.draw_circle(icon_center.x, icon_center.y, kDetailIconRadius + 3.0f,
+                                  {255, 255, 255, 120}, 48);
+        }
+
+        const float skill_name_width = body_font_.measure_text(kSkillDescriptions[i].name);
+        const glory::Color name_color =
+            selected ? kSkillDescriptions[i].accent : glory::Color{225, 230, 240, 255};
+        body_font_.draw_text(kSkillDescriptions[i].name,
+                             icon_center.x - skill_name_width * 0.5f,
+                             icon_center.y + kDetailIconRadius + 14.0f, name_color);
+    }
+
+    renderer_.fill_rect(center.x + 24.0f, center.y + 172.0f, center.width - 48.0f, 1.0f,
+                        {60, 68, 86, 220});
+
+    // 下方只显示当前选中技能的说明
+    const auto& selected_skill = kSkillDescriptions[selected_skill_index_];
+    renderer_.fill_circle(center.x + 32.0f, center.y + 204.0f, 6.0f, selected_skill.accent);
+    ui_font_.draw_text(selected_skill.name, center.x + 50.0f, center.y + 186.0f,
+                       selected_skill.accent);
+    renderer_.fill_rect(center.x + 50.0f, center.y + 230.0f, 72.0f, 2.0f,
+                        selected_skill.accent);
+    body_font_.draw_text(selected_skill.line1, center.x + 50.0f, center.y + 252.0f,
+                         {176, 184, 200, 255});
+    body_font_.draw_text(selected_skill.line2, center.x + 50.0f, center.y + 282.0f,
+                         {176, 184, 200, 255});
+
+    const char* switch_hint = "点击上方图标查看对应技能说明";
+    const float switch_hint_width = body_font_.measure_text(switch_hint);
+    body_font_.draw_text(switch_hint, center.x + (center.width - switch_hint_width) * 0.5f,
+                         center.y + center.height - 48.0f, {96, 104, 120, 255});
+
+    // 右侧：暂时留空
+    const char* empty_text = "暂无内容";
+    const float empty_width = body_font_.measure_text(empty_text);
+    body_font_.draw_text(empty_text, right.x + (right.width - empty_width) * 0.5f,
+                         right.y + right.height * 0.5f - body_font_.line_height() * 0.5f,
+                         {100, 108, 124, 255});
+
+    draw_toast_overlay();
     renderer_.present();
 }
 
@@ -1497,6 +2039,158 @@ void GameClient::send_action(glory::net::ActionType action_type) {
     const std::vector<uint8_t> packet = glory::net::encode_action(action);
     net_.send(server_peer_id_, packet.data(), packet.size(), true,
               glory::config::kChannelControl);
+}
+
+void GameClient::handle_skill_key(AimSkill skill) {
+    // 冷却中不允许瞄准，也不允许双击快速释放
+    if (!skill_ready(skill)) {
+        return;
+    }
+
+    const uint64_t now = SDL_GetTicks();
+    // 短时间内再次按下同一技能键：快速释放
+    if (skill == last_skill_key_ && now - last_skill_key_ms_ <= kSkillDoubleTapMs) {
+        aiming_skill_ = skill;
+        cast_aimed_skill();
+        last_skill_key_ = AimSkill::None;
+        last_skill_key_ms_ = 0;
+        return;
+    }
+
+    last_skill_key_ = skill;
+    last_skill_key_ms_ = now;
+    // 单击技能键只进入瞄准，等待鼠标左键确认释放
+    begin_aiming(skill);
+}
+
+void GameClient::begin_aiming(AimSkill skill) {
+    aiming_skill_ = skill;
+}
+
+void GameClient::cancel_aiming() {
+    aiming_skill_ = AimSkill::None;
+    last_skill_key_ = AimSkill::None;
+    last_skill_key_ms_ = 0;
+}
+
+void GameClient::cast_aimed_skill() {
+    switch (aiming_skill_) {
+    case AimSkill::SkillQ:
+        send_action(glory::net::ActionType::SkillQ);
+        break;
+    case AimSkill::SkillE:
+        send_action(glory::net::ActionType::SkillE);
+        break;
+    case AimSkill::SkillR:
+        send_action(glory::net::ActionType::SkillR);
+        break;
+    default:
+        break;
+    }
+    if (connected_) {
+        start_skill_cooldown(aiming_skill_);
+    }
+    aiming_skill_ = AimSkill::None;
+    last_skill_key_ = AimSkill::None;
+    last_skill_key_ms_ = 0;
+}
+
+bool GameClient::skill_ready(AimSkill skill) const {
+    switch (skill) {
+    case AimSkill::SkillQ:
+        return skill_cooldown_q_ <= 0.0f;
+    case AimSkill::SkillE:
+        return skill_cooldown_e_ <= 0.0f;
+    case AimSkill::SkillR:
+        return skill_cooldown_r_ <= 0.0f;
+    default:
+        return true;
+    }
+}
+
+void GameClient::start_skill_cooldown(AimSkill skill) {
+    switch (skill) {
+    case AimSkill::SkillQ:
+        skill_cooldown_q_ = glory::config::kSkillZoneCooldown;
+        break;
+    case AimSkill::SkillE:
+        skill_cooldown_e_ = glory::config::kSkillDashCooldown;
+        break;
+    case AimSkill::SkillR:
+        skill_cooldown_r_ = glory::config::kUltimateCooldown;
+        break;
+    default:
+        break;
+    }
+}
+
+void GameClient::tick_skill_cooldowns(float dt) {
+    skill_cooldown_q_ = (std::max)(0.0f, skill_cooldown_q_ - dt);
+    skill_cooldown_e_ = (std::max)(0.0f, skill_cooldown_e_ - dt);
+    skill_cooldown_r_ = (std::max)(0.0f, skill_cooldown_r_ - dt);
+}
+
+// 瞄准指示器：Q 显示最大射程与落点法阵，E 显示冲刺方向与距离，R 显示自身爆发范围
+void GameClient::draw_skill_indicator() {
+    if (aiming_skill_ == AimSkill::None) {
+        return;
+    }
+    const auto player_it = players_.find(local_player_id_);
+    if (player_it == players_.end()) {
+        return;
+    }
+
+    const glory::Vec2 origin = player_it->second.position;
+    float mouse_x = 0.0f;
+    float mouse_y = 0.0f;
+    SDL_GetMouseState(&mouse_x, &mouse_y);
+    const glory::Vec2 cursor{mouse_x, mouse_y};
+
+    const glory::Color fill{255, 255, 255, 38};
+    const glory::Color outline{255, 255, 255, 230};
+    const glory::Color range_outline{255, 255, 255, 110};
+    const auto clamp_world = [](glory::Vec2 position) {
+        return glory::Vec2{std::clamp(position.x, 0.0f, glory::config::kWorldWidth),
+                           std::clamp(position.y, 0.0f, glory::config::kWorldHeight)};
+    };
+
+    if (aiming_skill_ == AimSkill::SkillQ) {
+        renderer_.draw_circle(origin.x, origin.y, glory::config::kSkillZoneMaxCastDistance,
+                              range_outline);
+        const glory::Vec2 offset = cursor - origin;
+        const float distance = offset.length();
+        glory::Vec2 center = cursor;
+        if (distance > glory::config::kSkillZoneMaxCastDistance) {
+            center = origin +
+                     offset * (glory::config::kSkillZoneMaxCastDistance / distance);
+        }
+        center = clamp_world(center);
+        renderer_.fill_circle(center.x, center.y, glory::config::kSkillZoneRadius, fill);
+        renderer_.draw_circle(center.x, center.y, glory::config::kSkillZoneRadius, outline);
+        renderer_.fill_circle(center.x, center.y, 3.0f, outline);
+    } else if (aiming_skill_ == AimSkill::SkillE) {
+        glory::Vec2 direction = cursor - origin;
+        if (direction.length_squared() <= 1.0f) {
+            direction = {1.0f, 0.0f};
+        }
+        direction = direction.normalized();
+        const glory::Vec2 end = clamp_world(origin + direction * glory::config::kSkillDashDistance);
+        const glory::Vec2 perpendicular{-direction.y, direction.x};
+        for (int i = -1; i <= 1; ++i) {
+            const float side = static_cast<float>(i) * 5.0f;
+            renderer_.draw_line(origin.x + perpendicular.x * side,
+                                origin.y + perpendicular.y * side,
+                                end.x + perpendicular.x * side,
+                                end.y + perpendicular.y * side, outline);
+        }
+        const glory::Vec2 back = end - direction * 16.0f;
+        renderer_.fill_triangle(end.x, end.y, back.x + perpendicular.x * 9.0f,
+                                back.y + perpendicular.y * 9.0f, back.x - perpendicular.x * 9.0f,
+                                back.y - perpendicular.y * 9.0f, outline);
+    } else if (aiming_skill_ == AimSkill::SkillR) {
+        renderer_.fill_circle(origin.x, origin.y, glory::config::kUltimateRadius, fill);
+        renderer_.draw_circle(origin.x, origin.y, glory::config::kUltimateRadius, outline);
+    }
 }
 
 void GameClient::update(float dt) {
@@ -1631,6 +2325,9 @@ void GameClient::render() {
     }
 
     renderer_.draw_rect(0.5f, 0.5f, kWidth - 1.0f, kHeight - 1.0f, {70, 80, 100, 255});
+
+    // 技能瞄准指示器
+    draw_skill_indicator();
 
     // 技能特效（绘制在角色下方）
     for (const auto& anim : skill_animations_) {
