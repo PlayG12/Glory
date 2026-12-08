@@ -5,6 +5,7 @@
       "includePath": [
         "${workspaceFolder}/src/shared/include",
         "${workspaceFolder}/src/engine/include",
+        "${workspaceFolder}/src/characters/include",
         "${workspaceFolder}/src/**",
         "D:/Libraries/SDL3-temp/SDL3-3.4.12/include",
         "D:/Libraries/enet-temp/enet-master/include"

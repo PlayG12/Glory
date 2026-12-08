@@ -21,5 +21,6 @@ include(cmake/GloryDependencies.cmake)
 
 add_subdirectory(src/shared)
 add_subdirectory(src/engine)
+add_subdirectory(src/characters)
 add_subdirectory(src/server)
 add_subdirectory(src/client)

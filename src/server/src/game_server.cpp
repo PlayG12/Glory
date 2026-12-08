@@ -1,48 +1,18 @@
 #include "game_server.h"
 
+#include <algorithm>
 #include <cmath>
 
+#include "glory/characters/registry.h"
 #include "glory/engine/log.h"
 #include "glory/shared/config.h"
+#include "glory/shared/stats.h"
 
 namespace glory {
 namespace {
 
-// 沿横扫扫过的角度逐步检测刀锋（从角色中心到射程的线段）是否触碰目标判定圆，
-// 返回首次触碰的时刻（秒）；返回 <0 表示扫不到
-float compute_target_hit_delay(Vec2 player_position, float aim_angle, Vec2 target_position) {
-    constexpr float kPi = 3.14159265359f;
-    constexpr int kSteps = 300; // 150° / 0.5°
-    const float half_span = config::kNormalAttackArcDegrees * kPi / 360.0f;
-    const float effective_radius = config::kTargetRadius * (1.0f - config::kTargetHitDepthRatio);
-    const float effective_sq = effective_radius * effective_radius;
-    const Vec2 to_target = target_position - player_position;
-
-    for (int i = 0; i <= kSteps; ++i) {
-        const float t = static_cast<float>(i) / static_cast<float>(kSteps);
-        const float angle = aim_angle - half_span + 2.0f * half_span * t;
-        const Vec2 direction{std::cos(angle), std::sin(angle)};
-
-        float along = to_target.x * direction.x + to_target.y * direction.y;
-        along = along < 0.0f
-                    ? 0.0f
-                    : (along > config::kNormalAttackRange ? config::kNormalAttackRange : along);
-
-        const Vec2 closest = player_position + direction * along;
-        const Vec2 offset = target_position - closest;
-        if (offset.length_squared() <= effective_sq) {
-            return t * config::kNormalAttackSweepSeconds;
-        }
-    }
-    return -1.0f;
-}
-
 float target_judge_radius() {
     return config::kTargetRadius * (1.0f - config::kTargetHitDepthRatio);
-}
-
-bool circle_hits_target(Vec2 center, float radius, Vec2 target) {
-    return (target - center).length() <= radius + target_judge_radius();
 }
 
 float point_segment_distance(Vec2 point, Vec2 start, Vec2 end) {
@@ -57,10 +27,32 @@ float point_segment_distance(Vec2 point, Vec2 start, Vec2 end) {
     return (point - closest).length();
 }
 
-// 冲刺路径判定：与普通攻击一致，需覆盖目标半径的 1/3 才算命中
-bool path_hits_target(Vec2 start, Vec2 end, Vec2 target) {
-    return point_segment_distance(target, start, end) <=
-           config::kPlayerRadius + target_judge_radius();
+// 引导技能按阶段返回当前每秒耗蓝
+float channel_mana_per_second(const characters::SkillMetadata& skill, float elapsed) {
+    float accumulated = 0.0f;
+    for (int i = 0; i < skill.mana_phase_count; ++i) {
+        accumulated += skill.mana_phase_seconds[i];
+        if (elapsed < accumulated) {
+            return skill.mana_phase_per_second[i];
+        }
+    }
+    return skill.mana_phase_count > 0
+               ? skill.mana_phase_per_second[skill.mana_phase_count - 1]
+               : 0.0f;
+}
+
+bool beam_hits(Vec2 origin, float aim_angle, float length, float width, Vec2 target) {
+    const Vec2 direction{std::cos(aim_angle), std::sin(aim_angle)};
+    return point_segment_distance(target, origin, origin + direction * length) <=
+           width * 0.5f + target_judge_radius();
+}
+
+bool wall_hits(Vec2 center, float aim_angle, float width, Vec2 target) {
+    const Vec2 direction{std::cos(aim_angle), std::sin(aim_angle)};
+    const Vec2 perpendicular{-direction.y, direction.x};
+    return point_segment_distance(target, center - perpendicular * (width * 0.5f),
+                                  center + perpendicular * (width * 0.5f)) <=
+           target_judge_radius() + 8.0f;
 }
 
 } // namespace
@@ -113,6 +105,86 @@ void GameServer::broadcast_surroundings() {
     }
 }
 
+float GameServer::effective_attack(const Player& player) const {
+    // 当前攻击力 = 基础攻击力 ×（1 + 自身攻击增益）
+    return player.base_attack_power * (1.0f + player.buff_attack_ratio);
+}
+
+float GameServer::compute_damage_from_attack(float attack_power, float damage_ratio) const {
+    const float attack = attack_power * damage_ratio;
+    const float base = stats::compute_base_damage(attack, config::kTargetDefense, 0.0f);
+    return stats::compute_final_damage(base, 0.0f, false, 1.0f);
+}
+
+float GameServer::compute_skill_damage(const Player& player, float damage_ratio) const {
+    return compute_damage_from_attack(effective_attack(player), damage_ratio);
+}
+
+void GameServer::apply_damage_from_attack(float attack_power, float damage_ratio) {
+    const float damage = compute_damage_from_attack(attack_power, damage_ratio);
+    target_health_ -= damage;
+    if (target_health_ <= 0.0f) {
+        // 靶子血量归零后重置，保持可无限练习
+        target_health_ = config::kTargetMaxHealth;
+    }
+}
+
+void GameServer::apply_target_damage(const Player& player, float damage_ratio) {
+    // 技能只对敌方目标结算伤害，永远不伤及施法者自己与友军。
+    // 当前场景中唯一敌方目标为中央靶子，因此这里只会扣靶子血量。
+    apply_damage_from_attack(effective_attack(player), damage_ratio);
+}
+
+void GameServer::end_channel(Player& player) {
+    if (!player.channeling) {
+        return;
+    }
+    player.channeling = false;
+    const auto& skills = characters::character_at(player.character_id).metadata().skills;
+    const float cooldown = skills[player.channel_slot].cooldown;
+    if (player.channel_slot == static_cast<int>(characters::SkillSlot::SkillQ)) {
+        player.skill_q_cooldown = cooldown;
+    } else if (player.channel_slot == static_cast<int>(characters::SkillSlot::SkillE)) {
+        player.skill_e_cooldown = cooldown;
+    } else if (player.channel_slot == static_cast<int>(characters::SkillSlot::SkillR)) {
+        player.skill_r_cooldown = cooldown;
+    }
+}
+
+void GameServer::apply_character_to_player(Player& player) {
+    const auto& character = characters::character_at(static_cast<int>(player.character_id));
+    const auto character_stats = stats::compute_character_stats(character.definition());
+    player.max_mana = character_stats.max_mana;
+    player.mana = character_stats.max_mana;
+    player.max_health = character_stats.max_health;
+    player.health = character_stats.max_health;
+    player.mana_regen_per_second = character_stats.mana_regen / 60.0f;
+    // 缓存基础面板，供持续增益计算使用
+    player.base_attack_power = character_stats.attack_power;
+    player.base_defense_power = character_stats.defense_power;
+    player.base_move_speed = character_stats.move_speed;
+
+    // 切换角色时清空旧角色的持续法阵与增益
+    player.zone_remaining = 0.0f;
+    player.zone_target_inside = false;
+    player.buff_remaining = 0.0f;
+    player.buff_attack_ratio = 0.0f;
+    player.buff_defense_ratio = 0.0f;
+    player.buff_move_speed_ratio = 0.0f;
+    player.channeling = false;
+    player.channel_elapsed = 0.0f;
+    player.channel_tick_timer = 0.0f;
+    // 切换角色后重置冷却与普攻状态，避免继承旧角色的计时
+    player.attack_cooldown = 0.0f;
+    player.skill_q_cooldown = 0.0f;
+    player.skill_e_cooldown = 0.0f;
+    player.skill_r_cooldown = 0.0f;
+    player.attack_active = false;
+    player.attack_elapsed = 0.0f;
+    player.attack_hit_delay = -1.0f;
+    player.attack_hit_done = false;
+}
+
 void GameServer::update(float dt) {
     NetEvent event;
     while (net_.poll(event, 0)) {
@@ -121,7 +193,8 @@ void GameServer::update(float dt) {
 
     // 推进玩家移动，move 已由客户端输入归一化到单位圆内
     for (auto& [id, player] : players_) {
-        const Vec2 velocity = player.move * (config::kPlayerSpeed * dt);
+        const float move_speed = player.base_move_speed * (1.0f + player.buff_move_speed_ratio);
+        const Vec2 velocity = player.move * (move_speed * dt);
         player.position = clamp_to_world(player.position + velocity, config::kPlayerRadius,
                                          config::kWorldWidth, config::kWorldHeight);
         player.attack_cooldown =
@@ -133,6 +206,63 @@ void GameServer::update(float dt) {
         player.skill_r_cooldown =
             player.skill_r_cooldown > dt ? player.skill_r_cooldown - dt : 0.0f;
 
+        // 法力按每分钟恢复速度持续回复，上限为最大法力
+        if (player.mana < player.max_mana) {
+            player.mana = (std::min)(player.max_mana,
+                                     player.mana + player.mana_regen_per_second * dt);
+        }
+
+        // R 自身增益倒计时，结束后清空加成
+        if (player.buff_remaining > 0.0f) {
+            player.buff_remaining -= dt;
+            if (player.buff_remaining <= 0.0f) {
+                player.buff_remaining = 0.0f;
+                player.buff_attack_ratio = 0.0f;
+                player.buff_defense_ratio = 0.0f;
+                player.buff_move_speed_ratio = 0.0f;
+            }
+        }
+
+        // Q 持续法阵：目标进入或离开法阵时结算二次伤害
+        if (player.zone_remaining > 0.0f) {
+            player.zone_remaining = (std::max)(0.0f, player.zone_remaining - dt);
+            const float judge_radius =
+                config::kTargetRadius * (1.0f - config::kTargetHitDepthRatio);
+            const bool inside = (target_position_ - player.zone_center).length() <=
+                                player.zone_radius + judge_radius;
+            if (inside != player.zone_target_inside) {
+                player.zone_target_inside = inside;
+                target_hit_flash_ = config::kTargetHitFlash;
+                apply_target_damage(player, player.zone_secondary_ratio);
+            }
+        }
+
+        // 引导技能：按阶段耗蓝并按间隔结算光束伤害
+        if (player.channeling) {
+            const auto& skills = characters::character_at(player.character_id).metadata().skills;
+            const auto& skill = skills[player.channel_slot];
+            player.channel_elapsed += dt;
+            const float per_second = channel_mana_per_second(skill, player.channel_elapsed);
+            const float cost = per_second * dt;
+            if (player.channel_elapsed >= skill.duration || player.mana < cost) {
+                end_channel(player);
+            } else {
+                player.mana -= cost;
+                if (skill.effect == characters::SkillEffectKind::ChannelBeam &&
+                    skill.tick_interval > 0.0f) {
+                    player.channel_tick_timer += dt;
+                    if (player.channel_tick_timer >= skill.tick_interval) {
+                        player.channel_tick_timer -= skill.tick_interval;
+                        if (beam_hits(player.position, player.aim_angle, skill.range, skill.width,
+                                      target_position_)) {
+                            target_hit_flash_ = config::kTargetHitFlash;
+                            apply_target_damage(player, skill.damage_ratio);
+                        }
+                    }
+                }
+            }
+        }
+
         // 横扫推进：刀锋扫到目标位置时才结算受击
         if (!player.attack_active) {
             continue;
@@ -142,14 +272,74 @@ void GameServer::update(float dt) {
             player.attack_elapsed >= player.attack_hit_delay) {
             player.attack_hit_done = true;
             target_hit_flash_ = config::kTargetHitFlash;
+            const auto& character = characters::character_at(player.character_id);
+            apply_target_damage(
+                player, character.metadata()
+                            .skills[static_cast<int>(characters::SkillSlot::NormalAttack)]
+                            .damage_ratio);
         }
-        if (player.attack_elapsed >= config::kNormalAttackSweepSeconds) {
+        // 投射物类普攻需要等飞行时间，不能用固定横扫时长截断
+        const float attack_duration =
+            (std::max)(config::kNormalAttackSweepSeconds,
+                       player.attack_hit_delay >= 0.0f ? player.attack_hit_delay : 0.0f);
+        if (player.attack_elapsed >= attack_duration) {
             player.attack_active = false;
         }
+    }
+
+    // 推进技能效果：移动波浪墙与持续法阵
+    for (auto it = effects_.begin(); it != effects_.end();) {
+        if (it->kind == ActiveEffect::Kind::Wave) {
+            const Vec2 direction{std::cos(it->aim_angle), std::sin(it->aim_angle)};
+            const float step = it->speed * dt;
+            it->position += direction * step;
+            it->traveled += step;
+            if (!it->hit_done && wall_hits(it->position, it->aim_angle, it->width,
+                                           target_position_)) {
+                it->hit_done = true;
+                target_hit_flash_ = config::kTargetHitFlash;
+                apply_damage_from_attack(it->attack_power, it->damage_ratio);
+                if (it->debuff_duration > 0.0f) {
+                    target_mana_regen_debuff_remaining_ = it->debuff_duration;
+                    target_mana_regen_multiplier_ = 1.0f - it->mana_regen_debuff_ratio;
+                }
+            }
+            if (it->traveled >= it->length) {
+                it = effects_.erase(it);
+                continue;
+            }
+        } else {
+            it->remaining -= dt;
+            it->tick_timer += dt;
+            if (it->tick_interval > 0.0f && it->tick_timer >= it->tick_interval) {
+                it->tick_timer -= it->tick_interval;
+                if ((target_position_ - it->position).length() <=
+                    it->radius + target_judge_radius()) {
+                    target_hit_flash_ = config::kTargetHitFlash;
+                    apply_damage_from_attack(it->attack_power, it->damage_ratio);
+                }
+            }
+            if (it->remaining <= 0.0f) {
+                it = effects_.erase(it);
+                continue;
+            }
+        }
+        ++it;
     }
     ++tick_;
 
     target_hit_flash_ = target_hit_flash_ > dt ? target_hit_flash_ - dt : 0.0f;
+    target_stun_remaining_ =
+        target_stun_remaining_ > dt ? target_stun_remaining_ - dt : 0.0f;
+
+    // 靶子的法力恢复减益倒计时（靶子本身没有法力，保留以符合技能语义）
+    if (target_mana_regen_debuff_remaining_ > 0.0f) {
+        target_mana_regen_debuff_remaining_ -= dt;
+        if (target_mana_regen_debuff_remaining_ <= 0.0f) {
+            target_mana_regen_debuff_remaining_ = 0.0f;
+            target_mana_regen_multiplier_ = 1.0f;
+        }
+    }
 
     snapshot_accumulator_ += dt;
     constexpr float kSnapshotInterval = 1.0f / static_cast<float>(config::kSnapshotRate);
@@ -164,6 +354,7 @@ void GameServer::handle_event(const NetEvent& event) {
     case NetEvent::Type::Connected: {
         Player player;
         player.position = spawn_position(event.peer_id);
+        apply_character_to_player(player);
         players_[event.peer_id] = player;
 
         net::Welcome welcome;
@@ -171,6 +362,7 @@ void GameServer::handle_event(const NetEvent& event) {
         welcome.tick_rate = static_cast<uint16_t>(config::kTickRate);
         welcome.world_width = config::kWorldWidth;
         welcome.world_height = config::kWorldHeight;
+        welcome.character_id = player.character_id;
 
         const std::vector<uint8_t> packet = net::encode_welcome(welcome);
         net_.send(event.peer_id, packet.data(), packet.size(), true, config::kChannelControl);
@@ -220,6 +412,19 @@ void GameServer::handle_packet(uint32_t peer_id, const uint8_t* data, size_t siz
                      static_cast<unsigned>(peer_id), static_cast<unsigned>(hello.version),
                      static_cast<unsigned>(config::kProtocolVersion));
             net_.disconnect(peer_id);
+            return;
+        }
+
+        // 客户端在进入靶场时可重新握手切换角色
+        if (const auto it = players_.find(peer_id); it != players_.end()) {
+            const int count = characters::character_count();
+            int index = static_cast<int>(hello.character_id);
+            if (index >= count) {
+                index = 0;
+            }
+            it->second.character_id = static_cast<uint8_t>(index);
+            apply_character_to_player(it->second);
+            log_info("玩家 %u 选择角色索引 %d", static_cast<unsigned>(peer_id), index);
         }
         return;
     }
@@ -282,22 +487,31 @@ void GameServer::handle_action(uint32_t peer_id, net::Reader& reader) {
         aim_angle = std::atan2(std::sin(action.aim_angle), std::cos(action.aim_angle));
     }
 
+    const auto& character = characters::character_at(it->second.character_id);
+    const auto& skills = character.metadata().skills;
+    const characters::SkillContext context{it->second.position, action.cast_position, aim_angle};
+
     switch (action.action) {
     case net::ActionType::NormalAttack: {
         // 冷却由服务器权威判定，客户端无法绕过
         if (it->second.attack_cooldown > 0.0f) {
             return;
         }
-        it->second.attack_cooldown = config::kNormalAttackCooldown;
+        const auto& skill = skills[static_cast<int>(characters::SkillSlot::NormalAttack)];
+        if (it->second.mana < skill.mana_cost) {
+            return;
+        }
+        it->second.mana -= skill.mana_cost;
+        it->second.attack_cooldown = skill.cooldown;
 
         // 计算刀锋扫到目标判定圆的时刻，受击在横扫过程中结算
         it->second.attack_active = true;
         it->second.attack_elapsed = 0.0f;
         it->second.attack_hit_done = false;
-        it->second.attack_hit_delay = compute_target_hit_delay(
-            it->second.position, aim_angle, target_position_);
+        it->second.attack_hit_delay =
+            character.normal_attack_hit_delay(context, target_position_);
 
-        net::AttackEvent event{peer_id, aim_angle};
+        net::AttackEvent event{peer_id, aim_angle, it->second.character_id};
         const std::vector<uint8_t> packet = net::encode_attack_event(event);
         for (const auto& [id, player] : players_) {
             net_.send(id, packet.data(), packet.size(), true, config::kChannelControl);
@@ -308,48 +522,83 @@ void GameServer::handle_action(uint32_t peer_id, net::Reader& reader) {
         if (it->second.skill_q_cooldown > 0.0f) {
             return;
         }
-        it->second.skill_q_cooldown = config::kSkillZoneCooldown;
-
-        Vec2 center = action.cast_position;
-        if (!std::isfinite(center.x) || !std::isfinite(center.y)) {
-            center = it->second.position;
+        const auto& skill = skills[static_cast<int>(characters::SkillSlot::SkillQ)];
+        if (it->second.mana < skill.mana_cost) {
+            return;
         }
-        // 超过最远释放距离时，落在朝鼠标方向的最大距离处
-        const Vec2 offset = center - it->second.position;
-        const float cast_distance = offset.length();
-        if (cast_distance > config::kSkillZoneMaxCastDistance) {
-            center = it->second.position +
-                     offset * (config::kSkillZoneMaxCastDistance / cast_distance);
-        }
-        center.x = clampf(center.x, 0.0f, config::kWorldWidth);
-        center.y = clampf(center.y, 0.0f, config::kWorldHeight);
+        it->second.mana -= skill.mana_cost;
+        // 持续型技能：持续时间结束后才开始冷却倒计时
+        it->second.skill_q_cooldown = skill.cooldown + skill.duration;
 
-        if (circle_hits_target(center, config::kSkillZoneRadius, target_position_)) {
-            target_hit_flash_ = config::kTargetHitFlash;
+        const characters::SkillCast cast =
+            character.cast_skill(characters::SkillSlot::SkillQ, context, target_position_);
+
+        if (skill.effect == characters::SkillEffectKind::MovingWave) {
+            // 移动波浪墙：由服务器效果系统逐帧推进并在扫过时结算
+            ActiveEffect effect;
+            effect.kind = ActiveEffect::Kind::Wave;
+            effect.position = cast.position;
+            effect.aim_angle = aim_angle;
+            effect.width = skill.width;
+            effect.length = skill.range;
+            effect.speed = skill.speed;
+            effect.attack_power = effective_attack(it->second);
+            effect.damage_ratio = skill.damage_ratio;
+            effect.mana_regen_debuff_ratio = skill.mana_regen_debuff_ratio;
+            effect.debuff_duration = skill.debuff_duration;
+            effects_.push_back(effect);
+        } else {
+            // 持续法阵：持续期间目标进入或离开都会受到二次伤害
+            it->second.zone_center = cast.position;
+            it->second.zone_radius = skill.radius;
+            it->second.zone_remaining = skill.duration;
+            it->second.zone_secondary_ratio = skill.secondary_damage_ratio;
+            it->second.zone_target_inside = false;
+
+            if (cast.hits_target) {
+                target_hit_flash_ = config::kTargetHitFlash;
+                apply_target_damage(it->second, skill.damage_ratio);
+                it->second.zone_target_inside = true;
+                target_stun_remaining_ = skill.stun_duration;
+            }
         }
 
-        net::SkillEvent event{peer_id, net::ActionType::SkillQ, center, center, aim_angle};
+        net::SkillEvent event{peer_id, net::ActionType::SkillQ, cast.position, cast.end_position,
+                              aim_angle, it->second.character_id};
         broadcast_skill_event(event);
         break;
     }
     case net::ActionType::SkillE: {
-        if (it->second.skill_e_cooldown > 0.0f) {
+        if (it->second.skill_e_cooldown > 0.0f || it->second.channeling) {
             return;
         }
-        it->second.skill_e_cooldown = config::kSkillDashCooldown;
+        const auto& skill = skills[static_cast<int>(characters::SkillSlot::SkillE)];
+        if (skill.effect == characters::SkillEffectKind::ChannelBeam) {
+            // 引导技能：不立即扣蓝，由 update 按阶段每秒扣除
+            if (it->second.mana <= 0.0f) {
+                return;
+            }
+            it->second.channeling = true;
+            it->second.channel_slot = static_cast<int>(characters::SkillSlot::SkillE);
+            it->second.channel_elapsed = 0.0f;
+            it->second.channel_tick_timer = skill.tick_interval; // 首次立即结算
+            // 引导状态通过快照同步给客户端，不单独广播技能事件
+            break;
+        }
+        it->second.skill_e_cooldown = skill.cooldown;
 
-        const Vec2 start = it->second.position;
-        const Vec2 direction{std::cos(aim_angle), std::sin(aim_angle)};
-        const Vec2 end =
-            clamp_to_world(start + direction * config::kSkillDashDistance, config::kPlayerRadius,
-                           config::kWorldWidth, config::kWorldHeight);
-        it->second.position = end;
-
-        if (path_hits_target(start, end, target_position_)) {
+        const characters::SkillCast cast =
+            character.cast_skill(characters::SkillSlot::SkillE, context, target_position_);
+        if (cast.moves_caster) {
+            it->second.position = cast.end_position;
+        }
+        if (cast.hits_target) {
             target_hit_flash_ = config::kTargetHitFlash;
+            apply_target_damage(it->second, skill.damage_ratio);
         }
 
-        net::SkillEvent event{peer_id, net::ActionType::SkillE, start, end, aim_angle};
+        net::SkillEvent event{peer_id, net::ActionType::SkillE, cast.position, cast.end_position,
+                              aim_angle, it->second.character_id};
         broadcast_skill_event(event);
         break;
     }
@@ -357,15 +606,49 @@ void GameServer::handle_action(uint32_t peer_id, net::Reader& reader) {
         if (it->second.skill_r_cooldown > 0.0f) {
             return;
         }
-        it->second.skill_r_cooldown = config::kUltimateCooldown;
+        const auto& skill = skills[static_cast<int>(characters::SkillSlot::SkillR)];
+        if (it->second.mana < skill.mana_cost) {
+            return;
+        }
+        it->second.mana -= skill.mana_cost;
+        // 持续型技能：持续时间结束后才开始冷却倒计时
+        it->second.skill_r_cooldown = skill.cooldown + skill.duration;
 
-        const Vec2 center = it->second.position;
-        if (circle_hits_target(center, config::kUltimateRadius, target_position_)) {
-            target_hit_flash_ = config::kTargetHitFlash;
+        const characters::SkillCast cast =
+            character.cast_skill(characters::SkillSlot::SkillR, context, target_position_);
+
+        if (skill.effect == characters::SkillEffectKind::PersistentZone) {
+            // 固定法阵：周期性对范围内目标结算
+            ActiveEffect effect;
+            effect.kind = ActiveEffect::Kind::Zone;
+            effect.position = cast.position;
+            effect.radius = skill.radius;
+            effect.remaining = skill.duration;
+            effect.tick_interval = skill.tick_interval;
+            effect.tick_timer = skill.tick_interval; // 首次立即结算
+            effect.attack_power = effective_attack(it->second);
+            effect.damage_ratio = skill.damage_ratio;
+            effects_.push_back(effect);
+        } else {
+            if (cast.hits_target) {
+                target_hit_flash_ = config::kTargetHitFlash;
+                apply_target_damage(it->second, skill.damage_ratio);
+            }
+
+            // 自身增益：持续期间提升攻击力、防御力与移动速度
+            it->second.buff_remaining = skill.duration;
+            it->second.buff_attack_ratio = skill.buff_attack_ratio;
+            it->second.buff_defense_ratio = skill.buff_defense_ratio;
+            it->second.buff_move_speed_ratio = skill.buff_move_speed_ratio;
         }
 
-        net::SkillEvent event{peer_id, net::ActionType::SkillR, center, center, aim_angle};
+        net::SkillEvent event{peer_id, net::ActionType::SkillR, cast.position, cast.end_position,
+                              aim_angle, it->second.character_id};
         broadcast_skill_event(event);
+        break;
+    }
+    case net::ActionType::SkillStop: {
+        end_channel(it->second);
         break;
     }
     }
@@ -379,11 +662,16 @@ void GameServer::broadcast_snapshot() {    if (players_.empty()) {
     snapshot.tick = tick_;
     snapshot.players.reserve(players_.size());
     for (const auto& [id, player] : players_) {
-        snapshot.players.push_back(net::PlayerState{id, player.position, player.aim_angle});
+        snapshot.players.push_back(net::PlayerState{id, player.position, player.aim_angle,
+                                                    player.character_id, player.mana,
+                                                    player.max_mana, player.health,
+                                                    player.max_health, player.channeling});
     }
     snapshot.has_target = true;
     snapshot.target_position = target_position_;
     snapshot.target_flash = target_hit_flash_;
+    snapshot.target_health = target_health_;
+    snapshot.target_max_health = config::kTargetMaxHealth;
 
     const std::vector<uint8_t> packet = net::encode_snapshot(snapshot);
     for (const auto& [id, player] : players_) {

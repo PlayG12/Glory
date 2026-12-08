@@ -1,7 +1,7 @@
 add_executable(glory_client
     src/main.cpp
 )
-target_link_libraries(glory_client PRIVATE glory::shared glory::stats glory::engine glory::net glory::render)
+target_link_libraries(glory_client PRIVATE glory::shared glory::stats glory::engine glory::net glory::render glory::characters glory::characters_client)
 
 if(MSVC)
     target_compile_options(glory_client PRIVATE /W4 /permissive-)

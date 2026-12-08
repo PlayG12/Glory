@@ -4,7 +4,7 @@
 
 namespace glory::config {
 
-constexpr uint16_t kProtocolVersion = 6;
+constexpr uint16_t kProtocolVersion = 11;
 constexpr uint16_t kDefaultPort = 7777;
 
 constexpr int kMaxClients = 32;
@@ -30,6 +30,11 @@ constexpr float kTargetRadius = 24.0f;
 constexpr float kTargetHitFlash = 0.15f;
 // 攻击至少覆盖目标半径的 1/3 才判定命中
 constexpr float kTargetHitDepthRatio = 1.0f / 3.0f;
+// 靶子基础血量与防御（受击归零后重置）
+constexpr float kTargetMaxHealth = 2000.0f;
+constexpr float kTargetDefense = 0.0f;
+// 对局中基础法力恢复（每分钟）
+constexpr float kBaseManaRegenPerMinute = 50.0f;
 
 // 次要技能 E：向朝向冲刺 4m，路径碰撞造成伤害
 constexpr float kSkillDashDistance = 320.0f;
@@ -38,11 +43,11 @@ constexpr float kSkillDashCooldown = 4.0f;
 // 主要技能 Q：鼠标位置召唤半径 1.4m 法阵，最远释放距离 5m
 constexpr float kSkillZoneRadius = 112.0f;
 constexpr float kSkillZoneMaxCastDistance = 400.0f;
-constexpr float kSkillZoneCooldown = 5.0f;
+constexpr float kSkillZoneCooldown = 8.0f;
 
 // 核心技能 R：自身半径 1.2m 范围伤害
 constexpr float kUltimateRadius = 96.0f;
-constexpr float kUltimateCooldown = 6.0f;
+constexpr float kUltimateCooldown = 15.0f;
 
 constexpr int kWindowWidth = 1280;
 constexpr int kWindowHeight = 720;

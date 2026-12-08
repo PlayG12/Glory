@@ -1,7 +1,5 @@
 #include "glory/shared/stats.h"
 
-#include "glory/shared/config.h"
-
 #include <algorithm>
 #include <cmath>
 
@@ -73,9 +71,21 @@ float compute_max_health(const Attributes& attributes, const BaseStats& base,
 
 float compute_max_mana(const Attributes& attributes, const BaseStats& base,
                        const BonusStats& bonus) {
-    const float ratio =
-        tuning::kManaPerIntellect * attributes.intellect + bonus.mana_ratio;
-    return floored((std::max)(0.0f, base.mana * (1.0f + ratio) + bonus.mana_flat));
+    // 智识每点提供固定法力上限，不再按百分比叠加
+    const float flat = tuning::kManaPerIntellectFlat * attributes.intellect;
+    return floored(
+        (std::max)(0.0f, base.mana * (1.0f + bonus.mana_ratio) + flat + bonus.mana_flat));
+}
+
+float compute_mana_regen(const Attributes& attributes, const BaseStats& base,
+                         float extra_ratio) {
+    const float intellect_bonus =
+        saturating_curve(attributes.intellect, tuning::kManaRegenIntellectHalfPoint,
+                         tuning::kManaRegenIntellectCap);
+    const float will_bonus = saturating_curve(
+        attributes.will, tuning::kManaRegenWillHalfPoint, tuning::kManaRegenWillCap);
+    const float ratio = 1.0f + intellect_bonus + will_bonus + (std::max)(0.0f, extra_ratio);
+    return (std::max)(0.0f, base.mana_regen * ratio);
 }
 
 float compute_move_speed(float base_speed, float agility) {
@@ -99,7 +109,7 @@ float compute_skill_cooldown(float base_cooldown, float agility, float extra_red
 }
 
 float compute_healing_bonus(float will, float extra_bonus) {
-    const float bonus = saturating_curve(will, tuning::kWillHalfPoint,
+    const float bonus = saturating_curve(will, tuning::kHealingHalfPoint,
                                          tuning::kHealingBonusCap) +
                         (std::max)(0.0f, extra_bonus);
     return (std::min)(tuning::kHealingBonusCap, bonus);
@@ -107,7 +117,7 @@ float compute_healing_bonus(float will, float extra_bonus) {
 
 float compute_damage_reduction(float will, float extra_reduction) {
     const float will_reduction =
-        saturating_curve(will, tuning::kWillHalfPoint, tuning::kDamageReductionCap);
+        saturating_curve(will, tuning::kDamageReductionHalfPoint, tuning::kDamageReductionCap);
     const float extra = std::clamp(extra_reduction, 0.0f, 1.0f);
     // 多来源减伤按乘法合并，再统一截断
     const float combined = 1.0f - (1.0f - will_reduction) * (1.0f - extra);
@@ -135,6 +145,7 @@ CharacterStats compute_character_stats(const Attributes& attributes, const Attri
     result.defense_power = compute_defense_power(attributes, role, base, bonus);
     result.max_health = compute_max_health(attributes, base, bonus);
     result.max_mana = compute_max_mana(attributes, base, bonus);
+    result.mana_regen = compute_mana_regen(attributes, base, bonus.mana_regen_ratio);
     result.move_speed = compute_move_speed(base.move_speed, attributes.agility);
     result.skill_cooldown_reduction = compute_skill_cooldown_reduction(attributes.agility);
     result.healing_bonus = compute_healing_bonus(attributes.will, bonus.healing_received_ratio);
@@ -147,22 +158,6 @@ CharacterStats compute_character_stats(const CharacterDefinition& definition,
                                        const BonusStats& bonus) {
     return compute_character_stats(definition.attributes, definition.role, definition.base,
                                    bonus);
-}
-
-const CharacterDefinition& gloryn() {
-    static const CharacterDefinition definition = [] {
-        CharacterDefinition result;
-        result.name = "格洛里恩";
-        result.base.attack = 200.0f;
-        result.base.defense = 100.0f;
-        result.base.health = 2000.0f;
-        result.base.mana = 200.0f;
-        result.base.move_speed = config::kPlayerSpeed;
-        result.role.primary = Attribute::Strength;
-        result.role.secondary = Attribute::Intellect;
-        return result;
-    }();
-    return definition;
 }
 
 } // namespace glory::stats

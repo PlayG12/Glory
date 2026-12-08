@@ -3,13 +3,17 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
+#include "glory/characters/client.h"
+#include "glory/characters/registry.h"
 #include "glory/engine/log.h"
 #include "glory/engine/net.h"
 #include "glory/engine/render.h"
@@ -111,14 +115,16 @@ struct CharacterCardInfo {
     bool available;
 };
 
-constexpr CharacterCardInfo kCharacterCards[] = {
-    {"格洛里恩", "力量 · 智识", "查看详情", true},
-    {"待定角色", "即将登场", "敬请期待", false},
-    {"待定角色", "即将登场", "敬请期待", false},
-    {"待定角色", "即将登场", "敬请期待", false},
-};
-constexpr int kCharacterCardCount =
-    static_cast<int>(sizeof(kCharacterCards) / sizeof(kCharacterCards[0]));
+constexpr int kCharacterCardCount = 4;
+
+// 第一张卡来自角色注册表，其余为占位
+CharacterCardInfo character_card(int index) {
+    if (index >= 0 && index < glory::characters::character_count()) {
+        const auto& meta = glory::characters::character_at(index).metadata();
+        return {meta.name, meta.subtitle, "查看详情", true};
+    }
+    return {"待定角色", "即将登场", "敬请期待", false};
+}
 
 constexpr float kCharacterCardWidth = 250.0f;
 constexpr float kCharacterCardHeight = 360.0f;
@@ -137,27 +143,31 @@ MenuRect back_button_rect() {
     return {24.0f, 22.0f, 96.0f, 42.0f};
 }
 
-// 技能说明：图标类型 0 普通攻击，1 主要技能，2 次要技能，3 核心技能
-struct SkillDescription {
-    const char* name;
-    const char* line1;
-    const char* line2;
-    glory::Color accent;
-    int icon;
-};
+// ---------- 靶场角色切换面板 ----------
 
-constexpr SkillDescription kSkillDescriptions[] = {
-    {"普通攻击", "向面朝方向挥出 150° 火焰横扫，刀锋实际扫过目标",
-     "（覆盖其半径 1/3）即造成伤害，冷却 0.8 秒。", {220, 230, 245, 255}, 0},
-    {"炽焰法阵", "在鼠标位置召唤半径 1.4 米的火焰法阵，最远 5 米，",
-     "对法阵内所有目标造成伤害，冷却 5 秒。", {255, 150, 60, 255}, 1},
-    {"流光冲袭", "朝面朝方向冲刺 4 米，撞击路径上的目标造成伤害，",
-     "拖尾为白色流光，冷却 4 秒。", {170, 225, 255, 255}, 2},
-    {"怒焰潮涌", "以自身为中心爆发半径 1.2 米的深色火焰，",
-     "火焰自内向外如海浪般层层喷发，冷却 6 秒。", {255, 95, 55, 255}, 3},
-};
-constexpr int kSkillDescriptionCount =
-    static_cast<int>(sizeof(kSkillDescriptions) / sizeof(kSkillDescriptions[0]));
+constexpr float kRangeCharPanelWidth = 420.0f;
+constexpr float kRangeCharRowHeight = 56.0f;
+constexpr float kRangeCharRowGap = 10.0f;
+constexpr float kRangeCharHeader = 86.0f;
+constexpr float kRangeCharFooter = 40.0f;
+
+MenuRect range_char_panel_rect() {
+    const int count = (std::max)(1, glory::characters::character_count());
+    const float panel_height = kRangeCharHeader +
+                               static_cast<float>(count) * (kRangeCharRowHeight + kRangeCharRowGap) +
+                               kRangeCharFooter;
+    return {(glory::config::kWorldWidth - kRangeCharPanelWidth) * 0.5f,
+            (glory::config::kWorldHeight - panel_height) * 0.5f, kRangeCharPanelWidth,
+            panel_height};
+}
+
+MenuRect range_char_row_rect(int index) {
+    const MenuRect panel = range_char_panel_rect();
+    return {panel.x + 24.0f,
+            panel.y + kRangeCharHeader +
+                static_cast<float>(index) * (kRangeCharRowHeight + kRangeCharRowGap),
+            panel.width - 48.0f, kRangeCharRowHeight};
+}
 
 // 角色详情页中间的技能图标布局，点击与绘制共用同一套坐标
 constexpr float kDetailCenterX = 356.0f;
@@ -171,98 +181,100 @@ glory::Vec2 detail_skill_icon_center(int index) {
             kDetailIconCenterY};
 }
 
-// 技能图标：统一的圆形徽章，不同技能使用不同纹样与配色
-void draw_skill_icon(glory::Renderer& renderer, glory::Vec2 center, float radius, int kind,
-                     const glory::Color& accent) {
-    constexpr float kPi2 = 6.28318530718f;
-    renderer.fill_circle(center.x, center.y, radius, {15, 19, 28, 255});
-    renderer.draw_circle(center.x, center.y, radius, accent, 48);
-    renderer.draw_circle(center.x, center.y, radius - 4.5f, {42, 48, 62, 220}, 48);
+// 把角色技能元数据里的配色转换为渲染用颜色
+glory::Color skill_accent(const glory::characters::SkillMetadata& skill) {
+    return {skill.accent_r, skill.accent_g, skill.accent_b, 255};
+}
 
-    const float r = radius - 12.0f;
-    if (kind == 0) {
-        // 通用普通攻击图标：剑
-        constexpr float kInvSqrt2 = 0.70710678f;
-        const glory::Vec2 direction{kInvSqrt2, -kInvSqrt2};
-        const glory::Vec2 perpendicular{kInvSqrt2, kInvSqrt2};
-        const glory::Vec2 tip = center + direction * r;
-        const glory::Vec2 hilt = center - direction * (r * 0.55f);
-        for (int i = -1; i <= 1; ++i) {
-            const glory::Vec2 offset = perpendicular * (static_cast<float>(i) * 1.6f);
-            renderer.draw_line(tip.x + offset.x, tip.y + offset.y, hilt.x + offset.x,
-                               hilt.y + offset.y, accent);
-        }
-        const glory::Vec2 guard = hilt - direction * 6.0f;
-        renderer.draw_line(guard.x - perpendicular.x * 13.0f,
-                           guard.y - perpendicular.y * 13.0f,
-                           guard.x + perpendicular.x * 13.0f,
-                           guard.y + perpendicular.y * 13.0f, accent);
-        const glory::Vec2 pommel = guard - direction * 12.0f;
-        renderer.draw_line(guard.x, guard.y, pommel.x, pommel.y, accent);
-        renderer.fill_circle(pommel.x, pommel.y, 3.0f, accent);
-    } else if (kind == 1) {
-        // 法阵：同心圆 + 环绕火舌
-        renderer.draw_circle(center.x, center.y, r * 0.85f, accent, 40);
-        renderer.draw_circle(center.x, center.y, r * 0.58f, accent, 32);
-        renderer.fill_circle(center.x, center.y, r * 0.16f, accent);
-        for (int i = 0; i < 8; ++i) {
-            const float angle = kPi2 * static_cast<float>(i) / 8.0f;
-            const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
-            const glory::Vec2 perpendicular{-direction.y, direction.x};
-            const glory::Vec2 base = center + direction * (r * 0.88f);
-            const glory::Vec2 tip = center + direction * (r * 1.12f);
-            renderer.fill_triangle(tip.x, tip.y, base.x + perpendicular.x * 4.0f,
-                                   base.y + perpendicular.y * 4.0f,
-                                   base.x - perpendicular.x * 4.0f,
-                                   base.y - perpendicular.y * 4.0f, accent);
-        }
-    } else if (kind == 2) {
-        // 冲刺：饱满的前进箭头 + 速度线
-        const auto thick_line = [&renderer, &accent](glory::Vec2 from, glory::Vec2 to,
-                                                     float half_width) {
-            const glory::Vec2 delta = to - from;
-            const float length = delta.length();
-            if (length <= 0.001f) {
-                return;
-            }
-            const glory::Vec2 direction = delta * (1.0f / length);
-            const glory::Vec2 perpendicular{-direction.y, direction.x};
-            const glory::Vec2 a = from + perpendicular * half_width;
-            const glory::Vec2 b = from - perpendicular * half_width;
-            const glory::Vec2 c = to + perpendicular * half_width;
-            const glory::Vec2 d = to - perpendicular * half_width;
-            renderer.fill_triangle(a.x, a.y, b.x, b.y, c.x, c.y, accent);
-            renderer.fill_triangle(b.x, b.y, d.x, d.y, c.x, c.y, accent);
-        };
+// 角色详情页中部的技能说明 / 数值布局
+struct DetailPanelLayout {
+    float content_left = 0.0f;
+    float content_right = 0.0f;
+    float description_top = 0.0f;
+    float description_bottom = 0.0f;
+    float stats_top = 0.0f;
+    float stats_bottom = 0.0f;
+};
 
-        thick_line({center.x - r * 0.78f, center.y - r * 0.34f},
-                   {center.x - r * 0.24f, center.y - r * 0.34f}, r * 0.07f);
-        thick_line({center.x - r * 0.78f, center.y + r * 0.34f},
-                   {center.x - r * 0.24f, center.y + r * 0.34f}, r * 0.07f);
+DetailPanelLayout detail_panel_layout() {
+    constexpr float kCenterX = 356.0f;
+    constexpr float kCenterY = 112.0f;
+    constexpr float kCenterWidth = 580.0f;
+    constexpr float kCenterHeight = 566.0f;
+    const float top = kCenterY + 184.0f;
+    const float bottom = kCenterY + kCenterHeight - 24.0f;
+    const float total = bottom - top;
+    const float desc_bottom = top + total / 3.0f;
 
-        const glory::Vec2 tip{center.x + r * 0.72f, center.y};
-        const glory::Vec2 upper{center.x - r * 0.10f, center.y - r * 0.58f};
-        const glory::Vec2 lower{center.x - r * 0.10f, center.y + r * 0.58f};
-        const glory::Vec2 notch{center.x + r * 0.12f, center.y};
-        renderer.fill_triangle(tip.x, tip.y, upper.x, upper.y, notch.x, notch.y, accent);
-        renderer.fill_triangle(tip.x, tip.y, notch.x, notch.y, lower.x, lower.y, accent);
-    } else {
-        // 爆发：同心波环 + 放射线
-        for (int ring = 0; ring < 3; ++ring) {
-            const float ring_radius = r * (0.32f + 0.22f * static_cast<float>(ring));
-            const auto alpha = static_cast<uint8_t>(230 - ring * 65);
-            renderer.draw_circle(center.x, center.y, ring_radius,
-                                 {accent.r, accent.g, accent.b, alpha}, 40);
+    DetailPanelLayout layout;
+    layout.content_left = kCenterX + 32.0f;
+    layout.content_right = kCenterX + kCenterWidth - 28.0f;
+    layout.description_top = top;
+    layout.description_bottom = desc_bottom;
+    layout.stats_top = desc_bottom + 14.0f;
+    layout.stats_bottom = bottom;
+    return layout;
+}
+
+// 按最大宽度把 UTF-8 文本拆成多行（逐字符测量，兼容中文）
+std::vector<std::string> wrap_utf8(const char* text, float max_width,
+                                   const glory::TextRenderer& font) {
+    std::vector<std::string> lines;
+    if (text == nullptr) {
+        return lines;
+    }
+    const std::string source(text);
+    std::string current;
+    size_t i = 0;
+    while (i < source.size()) {
+        const unsigned char lead = static_cast<unsigned char>(source[i]);
+        size_t length = 1;
+        if ((lead & 0x80) == 0) {
+            length = 1;
+        } else if ((lead & 0xE0) == 0xC0) {
+            length = 2;
+        } else if ((lead & 0xF0) == 0xE0) {
+            length = 3;
+        } else if ((lead & 0xF8) == 0xF0) {
+            length = 4;
         }
-        renderer.fill_circle(center.x, center.y, r * 0.14f, accent);
-        for (int i = 0; i < 8; ++i) {
-            const float angle = kPi2 * static_cast<float>(i) / 8.0f;
-            const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
-            const glory::Vec2 from = center + direction * (r * 0.78f);
-            const glory::Vec2 to = center + direction * (r * 0.98f);
-            renderer.draw_line(from.x, from.y, to.x, to.y,
-                               {accent.r, accent.g, accent.b, 190});
+        if (i + length > source.size()) {
+            length = 1;
         }
+        const std::string glyph = source.substr(i, length);
+        const std::string candidate = current + glyph;
+        if (!current.empty() && font.measure_text(candidate.c_str()) > max_width) {
+            lines.push_back(current);
+            current = glyph;
+        } else {
+            current = candidate;
+        }
+        i += length;
+    }
+    if (!current.empty()) {
+        lines.push_back(current);
+    }
+    return lines;
+}
+
+// 按角色索引取对应的客户端表现实现
+const glory::characters::CharacterClient& character_client_for(uint8_t index) {
+    const auto& character = glory::characters::character_at(static_cast<int>(index));
+    const auto* client = glory::characters::find_character_client(character.metadata().id);
+    return client != nullptr ? *client : glory::characters::character_client_at(0);
+}
+
+// 把网络动作映射到技能槽位
+glory::characters::SkillSlot slot_from_action(glory::net::ActionType action) {
+    switch (action) {
+    case glory::net::ActionType::SkillQ:
+        return glory::characters::SkillSlot::SkillQ;
+    case glory::net::ActionType::SkillE:
+        return glory::characters::SkillSlot::SkillE;
+    case glory::net::ActionType::SkillR:
+        return glory::characters::SkillSlot::SkillR;
+    default:
+        return glory::characters::SkillSlot::NormalAttack;
     }
 }
 
@@ -271,7 +283,43 @@ struct PlayerView {
     glory::Vec2 target;
     float aim = 0.0f;
     float aim_target = 0.0f;
+    float mana = 0.0f;
+    float max_mana = 0.0f;
+    float health = 0.0f;
+    float max_health = 0.0f;
+    uint8_t character_index = 0;
+    bool channeling = false;
 };
+
+// 单位血条：固定 0.8 米宽（80px = 1 米），每 1000 点生命一格
+void draw_health_bar(glory::Renderer& renderer, glory::Vec2 center, float radius,
+                     float health, float max_health, glory::Color color) {
+    if (max_health <= 0.0f) {
+        return;
+    }
+    constexpr float kBarWidth = 64.0f; // 0.8 米
+    constexpr float kBarHeight = 6.0f;
+    constexpr float kHealthPerSegment = 1000.0f;
+
+    const float bar_x = center.x - kBarWidth * 0.5f;
+    const float bar_y = center.y - radius - 14.0f;
+
+    renderer.fill_rect(bar_x - 1.0f, bar_y - 1.0f, kBarWidth + 2.0f, kBarHeight + 2.0f,
+                       {20, 24, 32, 220});
+    renderer.fill_rect(bar_x, bar_y, kBarWidth, kBarHeight, {30, 34, 42, 220});
+
+    const float ratio = std::clamp(health / max_health, 0.0f, 1.0f);
+    renderer.fill_rect(bar_x, bar_y, kBarWidth * ratio, kBarHeight, color);
+
+    // 每 1000 点生命一格的等分分隔线
+    const int segments =
+        (std::max)(1, static_cast<int>(std::ceil(max_health / kHealthPerSegment)));
+    for (int i = 1; i < segments; ++i) {
+        const float sx =
+            bar_x + kBarWidth * (static_cast<float>(i) / static_cast<float>(segments));
+        renderer.fill_rect(sx - 0.5f, bar_y, 1.0f, kBarHeight, {20, 24, 32, 255});
+    }
+}
 
 // 沿最短弧插值角度，避免在 ±pi 处翻转
 float angle_lerp(float from, float to, float t) {
@@ -315,195 +363,13 @@ void draw_attack_arrow(glory::Renderer& renderer, glory::Vec2 center, float body
     renderer.fill_triangle(tip.x, tip.y, left.x, left.y, right.x, right.y, color);
 }
 
-constexpr float kAttackSweepSeconds = glory::config::kNormalAttackSweepSeconds;
-constexpr float kAttackFadeSeconds = 0.12f;
-
 struct AttackAnim {
+    glory::Vec2 origin; // 发射瞬间的位置，之后不再随施法者移动
     float aim_angle = 0.0f;
     float elapsed = 0.0f;
+    float duration = 0.0f;
+    uint8_t character_index = 0;
 };
-
-// 普通攻击轨迹：光柱柱身带火焰拖尾，火焰沿柱身向后剥离
-void draw_attack_trail(glory::Renderer& renderer, glory::Vec2 center, float aim_angle,
-                       float elapsed) {
-    constexpr float kPi = 3.14159265359f;
-    constexpr float kInnerRadius = glory::config::kPlayerRadius + 4.0f;
-    constexpr float kOuterRadius = glory::config::kNormalAttackRange;
-
-    if (elapsed >= kAttackSweepSeconds + kAttackFadeSeconds) {
-        return;
-    }
-
-    const float half_span = glory::config::kNormalAttackArcDegrees * kPi / 360.0f;
-    const float progress = (std::min)(elapsed / kAttackSweepSeconds, 1.0f);
-    const float tail_angle = aim_angle - half_span;
-    const float head_angle = tail_angle + 2.0f * half_span * progress;
-    const float fade =
-        elapsed <= kAttackSweepSeconds
-            ? 1.0f
-            : 1.0f - (elapsed - kAttackSweepSeconds) / kAttackFadeSeconds;
-
-    const auto alpha = [](float value) {
-        return static_cast<uint8_t>((std::max)(0.0f, (std::min)(255.0f, value)));
-    };
-    const auto make_color = [&alpha](float r, float g, float b, float a) {
-        return glory::Color{alpha(r), alpha(g), alpha(b), alpha(a)};
-    };
-    const auto point_at = [&center](float angle, float radius, float offset) {
-        const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
-        const glory::Vec2 perpendicular{-direction.y, direction.x};
-        return glory::Vec2{center.x + direction.x * radius + perpendicular.x * offset,
-                           center.y + direction.y * radius + perpendicular.y * offset};
-    };
-    const auto beam_half_width = [](float radius_fraction) {
-        return 3.5f + 5.5f * radius_fraction;
-    };
-
-    // 1. 已扫过区域的余温：很淡的扇面，仅作背景
-    const float trail_start = tail_angle + (head_angle - tail_angle) * 0.45f;
-    constexpr int kSlices = 18;
-    for (int i = 0; i < kSlices; ++i) {
-        const float t0 = static_cast<float>(i) / static_cast<float>(kSlices);
-        const float t1 = static_cast<float>(i + 1) / static_cast<float>(kSlices);
-        const float a0 = trail_start + (head_angle - trail_start) * t0;
-        const float a1 = trail_start + (head_angle - trail_start) * t1;
-        const float strength = t1 * t1;
-        const float outer =
-            kInnerRadius + (kOuterRadius - kInnerRadius) * (0.35f + 0.65f * strength);
-
-        const glory::Vec2 inner0{center.x + std::cos(a0) * kInnerRadius,
-                                 center.y + std::sin(a0) * kInnerRadius};
-        const glory::Vec2 outer0{center.x + std::cos(a0) * outer,
-                                 center.y + std::sin(a0) * outer};
-        const glory::Vec2 inner1{center.x + std::cos(a1) * kInnerRadius,
-                                 center.y + std::sin(a1) * kInnerRadius};
-        const glory::Vec2 outer1{center.x + std::cos(a1) * outer,
-                                 center.y + std::sin(a1) * outer};
-
-        const glory::Color color{185, 48, 12, alpha(42.0f * strength * fade)};
-        renderer.fill_triangle(inner0.x, inner0.y, outer0.x, outer0.y, outer1.x, outer1.y,
-                               color);
-        renderer.fill_triangle(inner0.x, inner0.y, outer1.x, outer1.y, inner1.x, inner1.y,
-                               color);
-    }
-
-    // 2. 光柱绘制：沿半径方向渐变，中心亮黄、两侧橙红
-    const auto draw_beam = [&](float angle, float length, float intensity) {
-        constexpr int kBands = 4;
-        const float inner_half = beam_half_width(0.0f);
-        const float outer_half = beam_half_width(1.0f);
-
-        for (int band = 0; band < kBands; ++band) {
-            const float f0 = -1.0f + 2.0f * static_cast<float>(band) / kBands;
-            const float f1 = -1.0f + 2.0f * static_cast<float>(band + 1) / kBands;
-            const float center_factor = 1.0f - std::fabs((f0 + f1) * 0.5f);
-            const float hot = 0.35f + 0.65f * center_factor;
-
-            const glory::Color inner_color{alpha(215.0f + 40.0f * hot),
-                                           alpha(75.0f + 150.0f * hot),
-                                           alpha(20.0f + 150.0f * hot),
-                                           alpha((55.0f + 150.0f * hot) * intensity)};
-            const glory::Color outer_color{alpha(190.0f + 50.0f * hot),
-                                           alpha(55.0f + 100.0f * hot),
-                                           alpha(12.0f + 80.0f * hot),
-                                           alpha((20.0f + 65.0f * hot) * intensity)};
-
-            const glory::Vec2 in0 = point_at(angle, kInnerRadius, inner_half * f0);
-            const glory::Vec2 in1 = point_at(angle, kInnerRadius, inner_half * f1);
-            const glory::Vec2 out0 = point_at(angle, length, outer_half * f0);
-            const glory::Vec2 out1 = point_at(angle, length, outer_half * f1);
-
-            renderer.fill_triangle_gradient(in0.x, in0.y, inner_color, in1.x, in1.y,
-                                            inner_color, out1.x, out1.y, outer_color);
-            renderer.fill_triangle_gradient(in0.x, in0.y, inner_color, out1.x, out1.y,
-                                            outer_color, out0.x, out0.y, outer_color);
-        }
-    };
-
-    // 头部后方的残影光柱，形成柱身拖尾
-    for (int k = 3; k >= 1; --k) {
-        const float angle = head_angle - 0.055f * static_cast<float>(k);
-        const float length =
-            kInnerRadius + (kOuterRadius - kInnerRadius) * (1.0f - 0.12f * k);
-        draw_beam(angle, length, (0.42f - 0.09f * k) * fade);
-    }
-    draw_beam(head_angle, kOuterRadius, 0.95f * fade);
-
-    // 柱身沿途的辉光
-    for (int i = 0; i < 3; ++i) {
-        const float radius_fraction = 0.3f + 0.25f * static_cast<float>(i);
-        const glory::Vec2 position =
-            point_at(head_angle,
-                     kInnerRadius + (kOuterRadius - kInnerRadius) * radius_fraction, 0.0f);
-        renderer.draw_glow(position.x, position.y, 20.0f + 16.0f * radius_fraction,
-                           {255, 120, 40, alpha(60.0f * fade)});
-    }
-
-    // 3. 柱身火焰：沿半径多个站点，火舌从柱身向后剥离
-    constexpr int kStations = 7;
-    for (int station = 0; station < kStations; ++station) {
-        const float radius_fraction =
-            (static_cast<float>(station) + 0.6f) / static_cast<float>(kStations);
-        const float radius =
-            kInnerRadius + (kOuterRadius - kInnerRadius) * radius_fraction;
-
-        for (int k = 0; k < 3; ++k) {
-            const float lag = (0.045f + 0.055f * static_cast<float>(k)) *
-                              (0.7f + 0.6f * radius_fraction);
-            const float angle = head_angle - lag;
-            const float flicker =
-                0.65f + 0.35f * std::sin(elapsed * 70.0f +
-                                         static_cast<float>(station) * 1.7f +
-                                         static_cast<float>(k) * 2.3f);
-            const float length =
-                (7.0f + 26.0f * radius_fraction) * flicker * (1.0f - 0.2f * k);
-
-            const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
-            const glory::Vec2 backward{std::sin(angle), -std::cos(angle)};
-            const glory::Vec2 base{center.x + direction.x * radius,
-                                   center.y + direction.y * radius};
-            const float side = 2.5f + 4.5f * radius_fraction;
-            const glory::Vec2 tip{base.x + backward.x * length,
-                                  base.y + backward.y * length};
-            const glory::Vec2 left{base.x + direction.x * side,
-                                   base.y + direction.y * side};
-            const glory::Vec2 right{base.x - direction.x * side,
-                                    base.y - direction.y * side};
-
-            const uint8_t flame_alpha =
-                alpha(205.0f * fade * flicker * (1.0f - 0.22f * k));
-            renderer.fill_triangle_gradient(
-                tip.x, tip.y, {185, 38, 10, 0}, left.x, left.y,
-                {255, 215, 130, flame_alpha}, right.x, right.y,
-                {255, 160, 55, flame_alpha});
-
-            if (k == 0) {
-                const glory::Vec2 core_tip{base.x + backward.x * length * 0.55f,
-                                           base.y + backward.y * length * 0.55f};
-                renderer.fill_triangle_gradient(
-                    core_tip.x, core_tip.y, {255, 150, 40, 0}, left.x, left.y,
-                    {255, 245, 205, flame_alpha}, right.x, right.y,
-                    {255, 230, 170, flame_alpha});
-            }
-        }
-    }
-
-    // 4. 沿柱身飞散的火星
-    constexpr int kEmbers = 22;
-    for (int i = 0; i < kEmbers; ++i) {
-        const float seed0 = std::sin(static_cast<float>(i) * 91.7f) * 43758.5453f;
-        const float lane = seed0 - std::floor(seed0);
-        const float seed1 = std::sin(static_cast<float>(i) * 47.3f) * 13758.113f;
-        const float radius_fraction = 0.15f + 0.8f * (seed1 - std::floor(seed1));
-        const float lag = (0.06f + 0.30f * lane) * (0.6f + 0.7f * radius_fraction);
-        const float angle = head_angle - lag;
-        const float radius =
-            kInnerRadius + (kOuterRadius - kInnerRadius) * radius_fraction;
-        const glory::Vec2 position = point_at(angle, radius, (lane - 0.5f) * 10.0f);
-        renderer.fill_circle(position.x, position.y, 0.8f + 1.6f * lane,
-                             {255, 205, 120, alpha(170.0f * (1.0f - lane) * fade)});
-    }
-}
 
 // 单簇火焰：由底部宽基座收拢到摆动的水滴状火尖
 // 火焰顶点批量收集：把大量渐变三角形合并为一次绘制
@@ -785,12 +651,9 @@ void draw_menu_fire(glory::Renderer& renderer, float width, float height, float 
     }
 }
 
-constexpr float kDashTrailSeconds = 0.30f;
-constexpr float kZoneFxSeconds = 0.80f;
-constexpr float kUltimateFxSeconds = 0.70f;
-
 struct SkillAnim {
-    glory::net::ActionType action = glory::net::ActionType::SkillQ;
+    glory::characters::SkillSlot slot = glory::characters::SkillSlot::SkillQ;
+    uint8_t character_index = 0;
     glory::Vec2 position;
     glory::Vec2 end_position;
     float elapsed = 0.0f;
@@ -807,388 +670,6 @@ enum class AimSkill {
 // 双击技能键的判定间隔（毫秒）
 constexpr uint64_t kSkillDoubleTapMs = 300;
 
-float skill_fx_duration(glory::net::ActionType action) {
-    switch (action) {
-    case glory::net::ActionType::SkillE:
-        return kDashTrailSeconds;
-    case glory::net::ActionType::SkillQ:
-        return kZoneFxSeconds;
-    case glory::net::ActionType::SkillR:
-        return kUltimateFxSeconds;
-    default:
-        return 0.0f;
-    }
-}
-
-uint8_t clamp_alpha(float value) {
-    return static_cast<uint8_t>((std::max)(0.0f, (std::min)(255.0f, value)));
-}
-
-// E 冲刺拖尾：多层光带 + 速度线 + 残影 + 飞散火星 + 起步冲击环
-void draw_dash_trail(glory::Renderer& renderer, glory::Vec2 start, glory::Vec2 end,
-                     float elapsed) {
-    const float fade = 1.0f - elapsed / kDashTrailSeconds;
-    if (fade <= 0.0f) {
-        return;
-    }
-
-    const glory::Vec2 offset = end - start;
-    const glory::Vec2 direction = offset.normalized();
-    if (direction.length_squared() < 1e-6f) {
-        return;
-    }
-    const glory::Vec2 perpendicular{-direction.y, direction.x};
-
-    const auto draw_quad = [&](glory::Vec2 from, glory::Vec2 to, float half_width,
-                               glory::Color color) {
-        const glory::Vec2 a = from + perpendicular * half_width;
-        const glory::Vec2 b = from - perpendicular * half_width;
-        const glory::Vec2 c = to - perpendicular * half_width;
-        const glory::Vec2 d = to + perpendicular * half_width;
-        renderer.fill_triangle(a.x, a.y, b.x, b.y, c.x, c.y, color);
-        renderer.fill_triangle(a.x, a.y, c.x, c.y, d.x, d.y, color);
-    };
-
-    // 主体光带：尾部淡出、宽度向头部扩张
-    constexpr int kSegments = 16;
-    for (int i = 0; i < kSegments; ++i) {
-        const float t0 = static_cast<float>(i) / kSegments;
-        const float t1 = static_cast<float>(i + 1) / kSegments;
-        const float strength = t1 * t1;
-        const float width_scale = 0.18f + 0.82f * t1;
-        const glory::Vec2 from = start + offset * t0;
-        const glory::Vec2 to = start + offset * t1;
-
-        draw_quad(from, to, glory::config::kPlayerRadius * 1.5f * width_scale,
-                  {120, 170, 255, clamp_alpha(40.0f * strength * fade)});
-        draw_quad(from, to, glory::config::kPlayerRadius * width_scale,
-                  {220, 235, 255, clamp_alpha(110.0f * strength * fade)});
-        draw_quad(from, to, 6.0f * width_scale,
-                  {255, 255, 255, clamp_alpha(220.0f * strength * fade)});
-    }
-
-    // 速度线：偏移在两侧的细长光条
-    constexpr int kStreaks = 6;
-    for (int i = 0; i < kStreaks; ++i) {
-        const float lane = static_cast<float>(i) / static_cast<float>(kStreaks - 1) * 2.0f - 1.0f;
-        const float side = lane * glory::config::kPlayerRadius * 1.15f;
-        const float tail = 0.25f + 0.35f * (1.0f - std::fabs(lane));
-        const glory::Vec2 from = start + offset * tail + perpendicular * side;
-        const glory::Vec2 to = end + perpendicular * side;
-        draw_quad(from, to, 1.5f, {235, 248, 255, clamp_alpha(130.0f * fade)});
-    }
-
-    // 残影：沿路径分布、逐渐变淡的身位圆
-    for (int i = 0; i < 3; ++i) {
-        const float t = 0.28f + 0.22f * static_cast<float>(i);
-        const glory::Vec2 ghost = start + offset * t;
-        const float ghost_fade = fade * (0.16f + 0.12f * static_cast<float>(i));
-        const float ghost_radius =
-            glory::config::kPlayerRadius * (0.75f - 0.15f * static_cast<float>(i));
-        renderer.fill_circle(ghost.x, ghost.y, ghost_radius,
-                             {210, 235, 255, clamp_alpha(60.0f * ghost_fade)});
-        renderer.draw_circle(ghost.x, ghost.y, ghost_radius,
-                             {240, 250, 255, clamp_alpha(120.0f * ghost_fade)}, 24);
-    }
-
-    // 飞散火星
-    constexpr int kSparks = 12;
-    for (int i = 0; i < kSparks; ++i) {
-        const float seed = std::sin(static_cast<float>(i) * 127.1f) * 43758.5453f;
-        const float lane = seed - std::floor(seed) - 0.5f;
-        const float along = std::fmod(0.2f + std::fabs(lane) * 1.4f + elapsed * 2.2f, 1.0f);
-        const glory::Vec2 position = start + offset * along +
-                                     perpendicular *
-                                         (lane * glory::config::kPlayerRadius * 2.0f);
-        const float spark_fade = fade * (1.0f - along);
-        renderer.fill_circle(position.x, position.y, 1.0f + 1.5f * (1.0f - along),
-                             {255, 255, 255, clamp_alpha(200.0f * spark_fade)});
-    }
-
-    // 起步冲击环
-    const float ring_progress = (std::min)(1.0f, elapsed / 0.12f);
-    if (ring_progress < 1.0f) {
-        const float ring_radius = glory::config::kPlayerRadius * (0.4f + 1.8f * ring_progress);
-        renderer.draw_circle(start.x, start.y, ring_radius,
-                             {220, 240, 255, clamp_alpha(200.0f * (1.0f - ring_progress))}, 32);
-    }
-}
-
-// Q 主要技能：召唤法阵——冲击环、三层符文圈、五芒星、火舌与环绕光粒
-void draw_fire_zone(glory::Renderer& renderer, glory::Vec2 center, float radius, float elapsed,
-                    float duration) {
-    constexpr float kPi2 = 6.28318530718f;
-    const float progress = elapsed / duration;
-    if (progress >= 1.0f) {
-        return;
-    }
-
-    const float fade = 1.0f - progress;
-    const float grow = (std::min)(1.0f, progress / 0.2f);
-    const float current_radius = radius * (0.2f + 0.8f * grow);
-    const float pulse = 0.8f + 0.2f * std::sin(elapsed * 24.0f);
-    // 释放瞬间的亮度尖峰
-    const float release = progress < 0.16f ? 1.0f + 0.8f * (0.16f - progress) / 0.16f : 1.0f;
-
-    // 召唤冲击环
-    const float shock = (std::min)(1.0f, progress / 0.3f);
-    if (shock < 1.0f) {
-        const float shock_radius = radius * (0.15f + 1.15f * shock);
-        renderer.draw_circle(center.x, center.y, shock_radius,
-                             {255, 220, 130, clamp_alpha(230.0f * (1.0f - shock))}, 56);
-        renderer.draw_circle(center.x, center.y, shock_radius * 0.88f,
-                             {255, 140, 50, clamp_alpha(150.0f * (1.0f - shock))}, 48);
-    }
-
-    // 地面光晕，多层叠加
-    renderer.fill_circle(center.x, center.y, current_radius,
-                         {255, 50, 15, clamp_alpha(55.0f * fade * pulse * release)});
-    renderer.fill_circle(center.x, center.y, current_radius * 0.82f,
-                         {255, 95, 30, clamp_alpha(75.0f * fade * pulse * release)});
-    renderer.fill_circle(center.x, center.y, current_radius * 0.58f,
-                         {255, 150, 55, clamp_alpha(90.0f * fade * release)});
-    renderer.fill_circle(center.x, center.y, current_radius * 0.3f,
-                         {255, 225, 140, clamp_alpha(115.0f * fade * release)});
-
-    // 三层反向旋转的虚线符文圈
-    const auto dashed_ring = [&](float ring_radius, int segments, float rotation,
-                                 float dash_ratio, glory::Color color) {
-        const float step = kPi2 / static_cast<float>(segments);
-        for (int i = 0; i < segments; ++i) {
-            const float a0 = rotation + step * static_cast<float>(i);
-            const float a1 = a0 + step * dash_ratio;
-            const glory::Vec2 from{center.x + std::cos(a0) * ring_radius,
-                                   center.y + std::sin(a0) * ring_radius};
-            const glory::Vec2 to{center.x + std::cos(a1) * ring_radius,
-                                 center.y + std::sin(a1) * ring_radius};
-            renderer.draw_line(from.x, from.y, to.x, to.y, color);
-        }
-    };
-
-    dashed_ring(current_radius, 48, elapsed * 1.2f, 0.5f,
-                {255, 210, 110, clamp_alpha(220.0f * fade)});
-    dashed_ring(current_radius * 0.78f, 32, -elapsed * 1.9f, 0.45f,
-                {255, 160, 60, clamp_alpha(190.0f * fade)});
-    dashed_ring(current_radius * 0.54f, 20, elapsed * 2.6f, 0.4f,
-                {255, 190, 90, clamp_alpha(160.0f * fade)});
-
-    // 符文刻线：24 条细线 + 4 条主刻线
-    for (int i = 0; i < 24; ++i) {
-        const float angle = kPi2 * static_cast<float>(i) / 24.0f + elapsed * 1.1f;
-        const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
-        const glory::Vec2 from = center + direction * (current_radius * 0.84f);
-        const glory::Vec2 to = center + direction * (current_radius * 0.94f);
-        renderer.draw_line(from.x, from.y, to.x, to.y,
-                           {255, 190, 90, clamp_alpha(170.0f * fade)});
-    }
-    for (int i = 0; i < 4; ++i) {
-        const float angle = kPi2 * static_cast<float>(i) / 4.0f + elapsed * 0.6f;
-        const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
-        const glory::Vec2 from = center + direction * (current_radius * 0.8f);
-        const glory::Vec2 to = center + direction * (current_radius * 0.98f);
-        renderer.draw_line(from.x, from.y, to.x, to.y,
-                           {255, 235, 160, clamp_alpha(230.0f * fade)});
-    }
-
-    // 旋转五芒星与顶点符文节点
-    const float star_radius = current_radius * 0.5f;
-    const float star_rotation = elapsed * 0.8f;
-    const uint8_t star_alpha = clamp_alpha(170.0f * fade);
-    glory::Vec2 star[5];
-    for (int i = 0; i < 5; ++i) {
-        const float angle = kPi2 * static_cast<float>(i) / 5.0f + star_rotation;
-        star[i] = center + glory::Vec2{std::cos(angle), std::sin(angle)} * star_radius;
-    }
-    for (int i = 0; i < 5; ++i) {
-        const glory::Vec2& a = star[i];
-        const glory::Vec2& b = star[(i + 2) % 5];
-        renderer.draw_line(a.x, a.y, b.x, b.y, {255, 175, 75, star_alpha});
-        renderer.fill_circle(a.x, a.y, 3.0f,
-                             {255, 220, 140, clamp_alpha(200.0f * fade)});
-    }
-
-    // 中心脉动核心
-    const float core_radius = current_radius * (0.12f + 0.03f * std::sin(elapsed * 30.0f));
-    renderer.fill_circle(center.x, center.y, core_radius,
-                         {255, 245, 200, clamp_alpha(200.0f * fade)});
-
-    // 双层火舌：外层与内层反向旋转
-    const auto flames = [&](int count, float ring_ratio, float tip_extra, float rotation,
-                            float phase, glory::Color color) {
-        for (int i = 0; i < count; ++i) {
-            const float angle =
-                kPi2 * static_cast<float>(i) / static_cast<float>(count) + rotation;
-            const float flicker =
-                0.7f + 0.3f * std::sin(elapsed * 30.0f + phase + static_cast<float>(i) * 1.7f);
-            const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
-            const glory::Vec2 perpendicular{-direction.y, direction.x};
-            const glory::Vec2 base = center + direction * (current_radius * ring_ratio);
-            const glory::Vec2 left = base + perpendicular * (5.0f * flicker);
-            const glory::Vec2 right = base - perpendicular * (5.0f * flicker);
-            const glory::Vec2 tip = center + direction * (current_radius + tip_extra * flicker);
-            renderer.fill_triangle(tip.x, tip.y, left.x, left.y, right.x, right.y, color);
-        }
-    };
-
-    flames(20, 0.85f, 16.0f, elapsed * 3.4f, 0.0f,
-           {255, 140, 45, clamp_alpha(180.0f * fade)});
-    flames(12, 0.5f, 9.0f, -elapsed * 5.0f, 2.0f,
-           {255, 220, 130, clamp_alpha(155.0f * fade)});
-
-    // 向外飘散的火星
-    constexpr int kEmbers = 22;
-    for (int i = 0; i < kEmbers; ++i) {
-        const float seed = static_cast<float>(i) * 0.61803398875f;
-        const float angle = kPi2 * (seed + elapsed * 0.55f);
-        const float climb = std::fmod(seed * 3.7f + elapsed * 1.8f, 1.0f);
-        const float distance = current_radius * (0.15f + 0.95f * climb);
-        const glory::Vec2 position =
-            center + glory::Vec2{std::cos(angle), std::sin(angle)} * distance;
-        const float ember_fade = fade * (1.0f - climb);
-        renderer.fill_circle(position.x, position.y, 1.5f + 2.0f * (1.0f - climb),
-                             {255, 215, 130, clamp_alpha(190.0f * ember_fade)});
-    }
-
-    // 环绕法阵的光粒
-    constexpr int kOrbiters = 10;
-    for (int i = 0; i < kOrbiters; ++i) {
-        const float seed = static_cast<float>(i) * 0.61803398875f;
-        const float orbit_radius = current_radius * (0.4f + 0.5f * seed);
-        const float angle = kPi2 * (seed + elapsed * (1.2f + 0.5f * seed));
-        const glory::Vec2 position =
-            center + glory::Vec2{std::cos(angle), std::sin(angle)} * orbit_radius;
-        renderer.fill_circle(position.x, position.y, 2.0f,
-                             {255, 230, 160, clamp_alpha(170.0f * fade)});
-        renderer.fill_circle(position.x, position.y, 4.0f,
-                             {255, 180, 90, clamp_alpha(50.0f * fade)});
-    }
-}
-
-// R 核心技能：深色火焰像海浪一样从内向外层层喷发
-void draw_fire_burst(glory::Renderer& renderer, glory::Vec2 center, float radius, float elapsed,
-                     float duration) {
-    constexpr float kPi2 = 6.28318530718f;
-    const float progress = elapsed / duration;
-    if (progress >= 1.0f) {
-        return;
-    }
-
-    const float fade = 1.0f - progress;
-
-    // 地面灼烧
-    renderer.fill_circle(center.x, center.y, radius * 1.05f,
-                         {85, 6, 3, clamp_alpha(45.0f * fade)});
-
-    // 中心余烬
-    const float core_fade = fade * fade;
-    renderer.fill_circle(center.x, center.y, radius * 0.22f,
-                         {150, 25, 8, clamp_alpha(120.0f * core_fade)});
-    renderer.fill_circle(center.x, center.y, radius * 0.1f,
-                         {230, 70, 20, clamp_alpha(170.0f * core_fade)});
-
-    // 四道依次出发的火浪
-    constexpr int kWaves = 4;
-    constexpr int kSegments = 64;
-    constexpr int kBandRings = 5;
-    constexpr float kWaveLife = 0.5f;
-
-    for (int w = 0; w < kWaves; ++w) {
-        const float local = elapsed - 0.07f * static_cast<float>(w);
-        if (local <= 0.0f) {
-            continue;
-        }
-        const float wave_progress = local / kWaveLife;
-        if (wave_progress >= 1.0f) {
-            continue;
-        }
-
-        const float wave_fade = 1.0f - wave_progress;
-        const float expand = 1.0f - (1.0f - wave_progress) * (1.0f - wave_progress);
-        const float outer = radius * (0.1f + 0.95f * expand);
-        const float inner =
-            (std::max)(0.0f, outer - radius * (0.18f + 0.24f * expand));
-        const float wobble = radius * 0.035f * expand;
-
-        // 浪身：从内到外逐层变亮，形成推进的浪带
-        for (int band = 0; band < kBandRings; ++band) {
-            const float t = static_cast<float>(band) / static_cast<float>(kBandRings - 1);
-            const float ring_radius = inner + (outer - inner) * t;
-            const float intensity = (0.25f + 0.75f * t) * wave_fade;
-            const glory::Color color{static_cast<uint8_t>(150 + 105 * t),
-                                     static_cast<uint8_t>(25 + 90 * t),
-                                     static_cast<uint8_t>(8 + 20 * t),
-                                     clamp_alpha(155.0f * intensity)};
-
-            for (int s = 0; s < kSegments; ++s) {
-                const float a0 = kPi2 * static_cast<float>(s) / kSegments;
-                const float a1 = kPi2 * static_cast<float>(s + 1) / kSegments;
-                const float r0 = ring_radius + wobble * std::sin(a0 * 5.0f + elapsed * 2.0f +
-                                                                 static_cast<float>(w) * 1.7f);
-                const float r1 = ring_radius + wobble * std::sin(a1 * 5.0f + elapsed * 2.0f +
-                                                                 static_cast<float>(w) * 1.7f);
-                const glory::Vec2 from{center.x + std::cos(a0) * r0,
-                                       center.y + std::sin(a0) * r0};
-                const glory::Vec2 to{center.x + std::cos(a1) * r1,
-                                     center.y + std::sin(a1) * r1};
-                renderer.draw_line(from.x, from.y, to.x, to.y, color);
-            }
-        }
-
-        // 浪尖：高亮弧线
-        for (int crest = 0; crest < 2; ++crest) {
-            const float crest_radius = outer - 2.0f * static_cast<float>(crest);
-            const glory::Color color{255, 150, 60, clamp_alpha(220.0f * wave_fade)};
-            for (int s = 0; s < kSegments; ++s) {
-                const float a0 = kPi2 * static_cast<float>(s) / kSegments;
-                const float a1 = kPi2 * static_cast<float>(s + 1) / kSegments;
-                const float r0 = crest_radius + wobble * std::sin(a0 * 5.0f + elapsed * 2.0f +
-                                                                  static_cast<float>(w) * 1.7f);
-                const float r1 = crest_radius + wobble * std::sin(a1 * 5.0f + elapsed * 2.0f +
-                                                                  static_cast<float>(w) * 1.7f);
-                const glory::Vec2 from{center.x + std::cos(a0) * r0,
-                                       center.y + std::sin(a0) * r0};
-                const glory::Vec2 to{center.x + std::cos(a1) * r1,
-                                     center.y + std::sin(a1) * r1};
-                renderer.draw_line(from.x, from.y, to.x, to.y, color);
-            }
-        }
-
-        // 浪尖上的火舌
-        constexpr int kFlames = 22;
-        for (int i = 0; i < kFlames; ++i) {
-            const float angle = kPi2 * static_cast<float>(i) / kFlames + elapsed * 1.4f +
-                                static_cast<float>(w) * 0.5f;
-            const float flicker =
-                0.7f + 0.3f * std::sin(elapsed * 36.0f + static_cast<float>(i) * 1.9f);
-            const glory::Vec2 direction{std::cos(angle), std::sin(angle)};
-            const glory::Vec2 perpendicular{-direction.y, direction.x};
-
-            const glory::Vec2 base = center + direction * (outer * 0.98f);
-            const glory::Vec2 tip =
-                center + direction * (outer + radius * 0.18f * flicker * expand);
-            const glory::Vec2 left = base + perpendicular * (5.0f * flicker);
-            const glory::Vec2 right = base - perpendicular * (5.0f * flicker);
-            renderer.fill_triangle(tip.x, tip.y, left.x, left.y, right.x, right.y,
-                                   {190, 40, 14, clamp_alpha(195.0f * wave_fade)});
-        }
-
-        // 浪尖前方飞散的碎火
-        constexpr int kSparks = 14;
-        for (int i = 0; i < kSparks; ++i) {
-            const float seed =
-                std::sin(static_cast<float>(i) * 47.3f + static_cast<float>(w) * 11.1f) *
-                43758.5453f;
-            const float lane = seed - std::floor(seed);
-            const float angle = kPi2 * lane + elapsed * 1.2f;
-            const float distance = outer + radius * 0.12f * lane * expand;
-            const glory::Vec2 position =
-                center + glory::Vec2{std::cos(angle), std::sin(angle)} * distance;
-            renderer.fill_circle(position.x, position.y, 1.5f + 1.5f * lane,
-                                 {255, 120, 45, clamp_alpha(190.0f * wave_fade)});
-        }
-    }
-}
-
 class GameClient {
 public:
     bool initialize(const Options& options);
@@ -1199,6 +680,7 @@ private:
     void handle_net_event(const glory::NetEvent& event);
     void apply_snapshot(const glory::net::Snapshot& snapshot);
     void send_action(glory::net::ActionType action_type);
+    void send_hello();
     void handle_skill_key(AimSkill skill);
     bool skill_ready(AimSkill skill) const;
     void start_skill_cooldown(AimSkill skill);
@@ -1206,6 +688,12 @@ private:
     void begin_aiming(AimSkill skill);
     void cancel_aiming();
     void cast_aimed_skill();
+    void stop_channel();
+    void finish_channel_locally();
+    void toggle_range_char_select();
+    void handle_range_char_select_click(float x, float y);
+    void select_character_in_range(int index);
+    void render_range_char_select();
     void draw_skill_indicator();
     void update(float dt);
     void update_menu(float dt);
@@ -1219,10 +707,11 @@ private:
     void enter_range();
     void leave_range(const char* reason = nullptr);
     void enter_character_select();
-    void enter_character_detail();
+    void enter_character_detail(int index);
     void handle_menu_click(float x, float y);
     void handle_character_select_click(float x, float y);
     void handle_character_detail_click(float x, float y);
+    void handle_character_detail_wheel(float wheel);
     void show_toast(const char* text);
 
     glory::Renderer renderer_;
@@ -1236,6 +725,10 @@ private:
     float menu_time_ = 0.0f;
     int hovered_menu_index_ = -1;
     int selected_skill_index_ = 0;
+    int selected_character_index_ = 0; // 详情页正在查看的角色
+    uint8_t local_character_index_ = 0; // 进入靶场时使用的角色
+    float detail_desc_scroll_ = 0.0f;   // 技能说明滚动偏移
+    float detail_stats_scroll_ = 0.0f;  // 数值说明滚动偏移
     std::string toast_;
     float toast_timer_ = 0.0f;
 
@@ -1245,6 +738,8 @@ private:
     bool has_target_ = false;
     glory::Vec2 target_position_;
     float target_flash_ = 0.0f;
+    float target_health_ = 0.0f;
+    float target_max_health_ = 0.0f;
     uint32_t local_player_id_ = 0;
     uint32_t server_peer_id_ = 0;
     uint32_t input_seq_ = 0;
@@ -1255,6 +750,14 @@ private:
     float skill_cooldown_q_ = 0.0f;
     float skill_cooldown_e_ = 0.0f;
     float skill_cooldown_r_ = 0.0f;
+    // 引导类技能状态
+    bool channeling_ = false;
+    bool channel_server_active_ = false; // 是否已收到服务器确认的引导状态
+    int channel_slot_ = 0;
+    float channel_elapsed_ = 0.0f;
+    float channel_visual_time_ = 0.0f;
+    // 靶场内按 P 打开的角色切换面板
+    bool range_char_select_ = false;
     bool connected_ = false;
     bool connecting_ = false;
     bool running_ = true;
@@ -1326,7 +829,12 @@ int GameClient::run() {
                 running_ = false;
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
                 if (state_ == AppState::Range) {
-                    if (event.button.button == SDL_BUTTON_LEFT) {
+                    if (range_char_select_) {
+                        // 切换面板打开时，左键用于选择角色
+                        if (event.button.button == SDL_BUTTON_LEFT) {
+                            handle_range_char_select_click(event.button.x, event.button.y);
+                        }
+                    } else if (event.button.button == SDL_BUTTON_LEFT) {
                         // 瞄准状态下左键释放技能，否则为普通攻击
                         if (aiming_skill_ != AimSkill::None) {
                             cast_aimed_skill();
@@ -1334,8 +842,12 @@ int GameClient::run() {
                             send_action(glory::net::ActionType::NormalAttack);
                         }
                     } else if (event.button.button == SDL_BUTTON_RIGHT) {
-                        // 右键取消瞄准
-                        cancel_aiming();
+                        // 右键取消引导或瞄准
+                        if (channeling_) {
+                            stop_channel();
+                        } else {
+                            cancel_aiming();
+                        }
                     }
                 } else if (state_ == AppState::CharacterSelect) {
                     if (event.button.button == SDL_BUTTON_LEFT) {
@@ -1348,10 +860,29 @@ int GameClient::run() {
                 } else if (event.button.button == SDL_BUTTON_LEFT) {
                     handle_menu_click(event.button.x, event.button.y);
                 }
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                // 松开左键停止引导
+                if (state_ == AppState::Range && channeling_ &&
+                    event.button.button == SDL_BUTTON_LEFT) {
+                    stop_channel();
+                }
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                if (state_ == AppState::CharacterDetail) {
+                    handle_character_detail_wheel(static_cast<float>(event.wheel.y));
+                }
             } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 if (state_ == AppState::Range) {
-                    if (event.key.key == SDLK_ESCAPE) {
-                        if (aiming_skill_ != AimSkill::None) {
+                    if (event.key.key == SDLK_P) {
+                        toggle_range_char_select();
+                    } else if (range_char_select_) {
+                        // 面板打开时只响应关闭
+                        if (event.key.key == SDLK_ESCAPE) {
+                            range_char_select_ = false;
+                        }
+                    } else if (event.key.key == SDLK_ESCAPE) {
+                        if (channeling_) {
+                            stop_channel();
+                        } else if (aiming_skill_ != AimSkill::None) {
                             cancel_aiming();
                         } else {
                             leave_range();
@@ -1423,10 +954,7 @@ void GameClient::handle_net_event(const glory::NetEvent& event) {
         connected_ = true;
         connecting_ = false;
 
-        glory::net::Hello hello;
-        const std::vector<uint8_t> packet = glory::net::encode_hello(hello);
-        net_.send(server_peer_id_, packet.data(), packet.size(), true,
-                  glory::config::kChannelControl);
+        send_hello();
         glory::log_info("已连接服务器，发送协议握手");
         break;
     }
@@ -1460,8 +988,9 @@ void GameClient::handle_net_event(const glory::NetEvent& event) {
                 break;
             }
             local_player_id_ = welcome.player_id;
-            glory::log_info("已加入世界：玩家 ID %u，服务器 tick %u",
+            glory::log_info("已加入世界：玩家 ID %u，角色索引 %u，服务器 tick %u",
                             static_cast<unsigned>(welcome.player_id),
+                            static_cast<unsigned>(welcome.character_id),
                             static_cast<unsigned>(welcome.tick_rate));
         } else if (type == glory::net::MsgType::Snapshot) {
             glory::net::Snapshot snapshot;
@@ -1479,7 +1008,43 @@ void GameClient::handle_net_event(const glory::NetEvent& event) {
                 glory::log_warn("收到损坏的攻击事件包");
                 break;
             }
-            attack_animations_[attack.player_id] = AttackAnim{attack.aim_angle, 0.0f};
+            AttackAnim anim;
+            anim.aim_angle = attack.aim_angle;
+            anim.character_index = attack.character_id;
+            if (const auto player_it = players_.find(attack.player_id);
+                player_it != players_.end()) {
+                anim.origin = player_it->second.position;
+            }
+            const auto& normal_skill =
+                glory::characters::character_at(attack.character_id)
+                    .metadata()
+                    .skills[static_cast<int>(glory::characters::SkillSlot::NormalAttack)];
+            // 默认横扫轨迹：固定横扫时长 + 淡出
+            float duration = glory::config::kNormalAttackSweepSeconds +
+                             character_client_for(attack.character_id).attack_fade_seconds();
+            if (normal_skill.speed > 0.0f) {
+                // 投射物：按命中点或最大射程决定消失时间
+                float travel = normal_skill.range;
+                if (has_target_) {
+                    const glory::Vec2 direction{std::cos(attack.aim_angle),
+                                                std::sin(attack.aim_angle)};
+                    const glory::Vec2 to_target = target_position_ - anim.origin;
+                    const float along =
+                        to_target.x * direction.x + to_target.y * direction.y;
+                    if (along >= 0.0f && along <= normal_skill.range) {
+                        const glory::Vec2 closest = anim.origin + direction * along;
+                        const float judge = glory::config::kTargetRadius *
+                                            (1.0f - glory::config::kTargetHitDepthRatio);
+                        if ((target_position_ - closest).length() <=
+                            normal_skill.width * 0.5f + judge) {
+                            travel = along;
+                        }
+                    }
+                }
+                duration = (std::max)(0.05f, travel / normal_skill.speed);
+            }
+            anim.duration = duration;
+            attack_animations_[attack.player_id] = anim;
         } else if (type == glory::net::MsgType::SkillEvent) {
             if (state_ != AppState::Range) {
                 break;
@@ -1489,8 +1054,12 @@ void GameClient::handle_net_event(const glory::NetEvent& event) {
                 glory::log_warn("收到损坏的技能事件包");
                 break;
             }
-            skill_animations_.push_back(
-                SkillAnim{skill.action, skill.position, skill.end_position, 0.0f});
+            SkillAnim anim;
+            anim.slot = slot_from_action(skill.action);
+            anim.character_index = skill.character_id;
+            anim.position = skill.position;
+            anim.end_position = skill.end_position;
+            skill_animations_.push_back(anim);
         } else if (type == glory::net::MsgType::Surroundings) {
             glory::net::Surroundings surroundings;
             if (!glory::net::decode_surroundings(reader, surroundings)) {
@@ -1524,6 +1093,20 @@ void GameClient::apply_snapshot(const glory::net::Snapshot& snapshot) {
         }
         view.target = state.position;
         view.aim_target = state.aim_angle;
+        view.mana = state.mana;
+        view.max_mana = state.max_mana;
+        view.health = state.health;
+        view.max_health = state.max_health;
+        view.character_index = state.character_id;
+        view.channeling = state.channeling;
+        // 以服务器状态为准结束本地引导（正常松开左键时本地已先行结束）
+        if (state.id == local_player_id_) {
+            if (state.channeling) {
+                channel_server_active_ = true;
+            } else if (channeling_ && channel_server_active_) {
+                finish_channel_locally();
+            }
+        }
         next.emplace(state.id, view);
     }
 
@@ -1532,6 +1115,8 @@ void GameClient::apply_snapshot(const glory::net::Snapshot& snapshot) {
     has_target_ = snapshot.has_target;
     target_position_ = snapshot.target_position;
     target_flash_ = (std::max)(target_flash_, snapshot.target_flash);
+    target_health_ = snapshot.target_health;
+    target_max_health_ = snapshot.target_max_health;
 }
 
 void GameClient::enter_range() {
@@ -1541,6 +1126,8 @@ void GameClient::enter_range() {
     toast_timer_ = 0.0f;
     hovered_menu_index_ = -1;
 
+    local_character_index_ = static_cast<uint8_t>(selected_character_index_);
+
     if (!connected_ && !connecting_) {
         if (!net_.start_client() || !net_.connect(options_.host.c_str(), options_.port)) {
             net_.stop();
@@ -1548,6 +1135,9 @@ void GameClient::enter_range() {
             return;
         }
         connecting_ = true;
+    } else if (connected_) {
+        // 已连接时重新握手，把当前选择的角色同步给服务器
+        send_hello();
     }
 
     state_ = AppState::Range;
@@ -1741,10 +1331,14 @@ void GameClient::enter_character_select() {
     toast_timer_ = 0.0f;
 }
 
-void GameClient::enter_character_detail() {
+void GameClient::enter_character_detail(int index) {
     state_ = AppState::CharacterDetail;
+    selected_character_index_ = index;
     selected_skill_index_ = 0;
-    renderer_.set_title("Glory | 格洛里恩");
+    detail_desc_scroll_ = 0.0f;
+    detail_stats_scroll_ = 0.0f;
+    const auto& meta = glory::characters::character_at(index).metadata();
+    renderer_.set_title((std::string("Glory | ") + meta.name).c_str());
 }
 
 void GameClient::handle_character_select_click(float x, float y) {
@@ -1759,8 +1353,8 @@ void GameClient::handle_character_select_click(float x, float y) {
         if (!point_in_rect(x, y, character_card_rect(i))) {
             continue;
         }
-        if (kCharacterCards[i].available) {
-            enter_character_detail();
+        if (character_card(i).available) {
+            enter_character_detail(i);
         } else {
             show_toast("敬请期待");
         }
@@ -1778,11 +1372,51 @@ void GameClient::handle_character_detail_click(float x, float y) {
 
     // 点击技能图标，切换到对应的技能说明
     const glory::Vec2 click{x, y};
-    for (int i = 0; i < kSkillDescriptionCount; ++i) {
+    for (int i = 0; i < glory::characters::kSkillSlotCount; ++i) {
         if ((click - detail_skill_icon_center(i)).length() <= kDetailIconRadius + 12.0f) {
             selected_skill_index_ = i;
+            detail_desc_scroll_ = 0.0f;
+            detail_stats_scroll_ = 0.0f;
             return;
         }
+    }
+}
+
+void GameClient::handle_character_detail_wheel(float wheel) {
+    if (wheel == 0.0f) {
+        return;
+    }
+    const auto layout = detail_panel_layout();
+    const auto& skill = glory::characters::character_at(selected_character_index_)
+                            .metadata()
+                            .skills[selected_skill_index_];
+
+    const auto desc_lines =
+        wrap_utf8(skill.description, layout.content_right - layout.content_left, body_font_);
+    const float desc_line_h = body_font_.line_height() + 6.0f;
+    const float desc_content_h = static_cast<float>(desc_lines.size()) * desc_line_h;
+    const float desc_view_h = layout.description_bottom - layout.description_top;
+    const float desc_max = (std::max)(0.0f, desc_content_h - desc_view_h);
+
+    const float stats_line_h = body_font_.line_height() + 10.0f;
+    const float stats_content_h = static_cast<float>(skill.stat_count) * stats_line_h;
+    const float stats_view_h = layout.stats_bottom - layout.stats_top;
+    const float stats_max = (std::max)(0.0f, stats_content_h - stats_view_h);
+
+    float mouse_x = 0.0f;
+    float mouse_y = 0.0f;
+    SDL_GetMouseState(&mouse_x, &mouse_y);
+    const bool in_left = mouse_x >= layout.content_left && mouse_x <= layout.content_right;
+    const bool over_desc =
+        in_left && mouse_y >= layout.description_top && mouse_y <= layout.description_bottom;
+    const bool over_stats =
+        in_left && mouse_y >= layout.stats_top && mouse_y <= layout.stats_bottom;
+
+    constexpr float kStep = 26.0f;
+    if (over_desc && desc_max > 0.0f) {
+        detail_desc_scroll_ = std::clamp(detail_desc_scroll_ - wheel * kStep, 0.0f, desc_max);
+    } else if (over_stats && stats_max > 0.0f) {
+        detail_stats_scroll_ = std::clamp(detail_stats_scroll_ - wheel * kStep, 0.0f, stats_max);
     }
 }
 
@@ -1830,8 +1464,9 @@ void GameClient::render_character_select() {
 
     for (int i = 0; i < kCharacterCardCount; ++i) {
         const MenuRect card = character_card_rect(i);
+        const CharacterCardInfo info = character_card(i);
         const bool hovered = point_in_rect(mouse_x, mouse_y, card);
-        const bool available = kCharacterCards[i].available;
+        const bool available = info.available;
         const glory::Color border = hovered && available
                                         ? glory::Color{236, 192, 110, 255}
                                         : glory::Color{70, 80, 100, 220};
@@ -1863,12 +1498,12 @@ void GameClient::render_character_select() {
 
         const glory::Color name_color =
             available ? glory::Color{240, 244, 252, 255} : glory::Color{120, 128, 145, 255};
-        const float name_width = ui_font_.measure_text(kCharacterCards[i].name);
-        ui_font_.draw_text(kCharacterCards[i].name, center_x - name_width * 0.5f,
+        const float name_width = ui_font_.measure_text(info.name);
+        ui_font_.draw_text(info.name, center_x - name_width * 0.5f,
                            card.y + 186.0f, name_color);
 
-        const float card_subtitle_width = body_font_.measure_text(kCharacterCards[i].subtitle);
-        body_font_.draw_text(kCharacterCards[i].subtitle,
+        const float card_subtitle_width = body_font_.measure_text(info.subtitle);
+        body_font_.draw_text(info.subtitle,
                              center_x - card_subtitle_width * 0.5f, card.y + 232.0f,
                              {132, 142, 160, 255});
 
@@ -1879,8 +1514,8 @@ void GameClient::render_character_select() {
             available ? (hovered ? glory::Color{255, 206, 130, 255}
                                  : glory::Color{214, 176, 108, 230})
                       : glory::Color{96, 104, 120, 200};
-        const float hint_width = body_font_.measure_text(kCharacterCards[i].hint);
-        body_font_.draw_text(kCharacterCards[i].hint, center_x - hint_width * 0.5f,
+        const float hint_width = body_font_.measure_text(info.hint);
+        body_font_.draw_text(info.hint, center_x - hint_width * 0.5f,
                              card.y + 312.0f, hint_color);
     }
 
@@ -1918,8 +1553,12 @@ void GameClient::render_character_detail() {
     draw_panel(center);
     draw_panel(right);
 
-    // 左侧：角色基础数据
-    const auto& definition = glory::stats::gloryn();
+    // 左侧：角色基础数据（来自注册表，支持任意已登记角色）
+    const auto& character = glory::characters::character_at(selected_character_index_);
+    const auto& character_meta = character.metadata();
+    const auto& definition = character.definition();
+    const auto& character_client =
+        character_client_for(static_cast<uint8_t>(selected_character_index_));
     const auto character_stats = glory::stats::compute_character_stats(definition);
     const float left_center = left.x + left.width * 0.5f;
 
@@ -1927,13 +1566,12 @@ void GameClient::render_character_detail() {
     renderer_.fill_circle(left_center, left.y + 92.0f, 52.0f, {90, 170, 255, 255});
     renderer_.draw_circle(left_center, left.y + 92.0f, 52.0f, {235, 245, 255, 255}, 48);
 
-    const float name_width = ui_font_.measure_text(definition.name);
-    ui_font_.draw_text(definition.name, left_center - name_width * 0.5f, left.y + 158.0f,
+    const float name_width = ui_font_.measure_text(character_meta.name);
+    ui_font_.draw_text(character_meta.name, left_center - name_width * 0.5f, left.y + 158.0f,
                        {240, 244, 252, 255});
-    const char* role_text = "主属性 力量 · 副属性 智识";
-    const float role_width = body_font_.measure_text(role_text);
-    body_font_.draw_text(role_text, left_center - role_width * 0.5f, left.y + 204.0f,
-                         {150, 160, 180, 255});
+    const float role_width = body_font_.measure_text(character_meta.role_text);
+    body_font_.draw_text(character_meta.role_text, left_center - role_width * 0.5f,
+                         left.y + 204.0f, {150, 160, 180, 255});
 
     renderer_.fill_rect(left.x + 24.0f, left.y + 244.0f, left.width - 48.0f, 1.0f,
                         {60, 68, 86, 220});
@@ -1945,6 +1583,7 @@ void GameClient::render_character_detail() {
     const StatRow rows[] = {
         {"生命上限", character_stats.max_health},
         {"法力上限", character_stats.max_mana},
+        {"法力恢复/分", character_stats.mana_regen},
         {"攻击力", character_stats.attack_power},
         {"防御力", character_stats.defense_power},
         {"移动速度", character_stats.move_speed},
@@ -1961,7 +1600,9 @@ void GameClient::render_character_detail() {
     }
 
     // 中间：技能图标，点击图标切换下方说明
-    for (int i = 0; i < kSkillDescriptionCount; ++i) {
+    for (int i = 0; i < glory::characters::kSkillSlotCount; ++i) {
+        const auto& skill = character_meta.skills[i];
+        const glory::Color accent = skill_accent(skill);
         const glory::Vec2 icon_center = detail_skill_icon_center(i);
         const bool selected = i == selected_skill_index_;
         const bool hovered =
@@ -1969,46 +1610,101 @@ void GameClient::render_character_detail() {
 
         if (selected) {
             renderer_.draw_glow(icon_center.x, icon_center.y, kDetailIconRadius * 2.2f,
-                                {kSkillDescriptions[i].accent.r, kSkillDescriptions[i].accent.g,
-                                 kSkillDescriptions[i].accent.b, 34});
+                                {accent.r, accent.g, accent.b, 34});
         }
-        draw_skill_icon(renderer_, icon_center, kDetailIconRadius,
-                        kSkillDescriptions[i].icon, kSkillDescriptions[i].accent);
+        character_client.draw_skill_icon(renderer_, icon_center, kDetailIconRadius,
+                                         static_cast<glory::characters::SkillSlot>(i));
         if (selected) {
             renderer_.draw_circle(icon_center.x, icon_center.y, kDetailIconRadius + 4.0f,
-                                  kSkillDescriptions[i].accent, 48);
+                                  accent, 48);
         } else if (hovered) {
             renderer_.draw_circle(icon_center.x, icon_center.y, kDetailIconRadius + 3.0f,
                                   {255, 255, 255, 120}, 48);
         }
 
-        const float skill_name_width = body_font_.measure_text(kSkillDescriptions[i].name);
+        const float skill_name_width = body_font_.measure_text(skill.name);
         const glory::Color name_color =
-            selected ? kSkillDescriptions[i].accent : glory::Color{225, 230, 240, 255};
-        body_font_.draw_text(kSkillDescriptions[i].name,
-                             icon_center.x - skill_name_width * 0.5f,
+            selected ? accent : glory::Color{225, 230, 240, 255};
+        body_font_.draw_text(skill.name, icon_center.x - skill_name_width * 0.5f,
                              icon_center.y + kDetailIconRadius + 14.0f, name_color);
     }
 
     renderer_.fill_rect(center.x + 24.0f, center.y + 172.0f, center.width - 48.0f, 1.0f,
                         {60, 68, 86, 220});
 
-    // 下方只显示当前选中技能的说明
-    const auto& selected_skill = kSkillDescriptions[selected_skill_index_];
-    renderer_.fill_circle(center.x + 32.0f, center.y + 204.0f, 6.0f, selected_skill.accent);
-    ui_font_.draw_text(selected_skill.name, center.x + 50.0f, center.y + 186.0f,
-                       selected_skill.accent);
-    renderer_.fill_rect(center.x + 50.0f, center.y + 230.0f, 72.0f, 2.0f,
-                        selected_skill.accent);
-    body_font_.draw_text(selected_skill.line1, center.x + 50.0f, center.y + 252.0f,
-                         {176, 184, 200, 255});
-    body_font_.draw_text(selected_skill.line2, center.x + 50.0f, center.y + 282.0f,
-                         {176, 184, 200, 255});
+    // 下方：技能说明（上 1/3）+ 数值说明（下 2/3），内容溢出时可滚动
+    const auto& selected_skill = character_meta.skills[selected_skill_index_];
+    const auto layout = detail_panel_layout();
 
-    const char* switch_hint = "点击上方图标查看对应技能说明";
-    const float switch_hint_width = body_font_.measure_text(switch_hint);
-    body_font_.draw_text(switch_hint, center.x + (center.width - switch_hint_width) * 0.5f,
-                         center.y + center.height - 48.0f, {96, 104, 120, 255});
+    const auto desc_lines = wrap_utf8(selected_skill.description,
+                                      layout.content_right - layout.content_left, body_font_);
+    const float desc_line_h = body_font_.line_height() + 6.0f;
+    const float desc_content_h = static_cast<float>(desc_lines.size()) * desc_line_h;
+    const float desc_view_h = layout.description_bottom - layout.description_top;
+    const float desc_max = (std::max)(0.0f, desc_content_h - desc_view_h);
+    detail_desc_scroll_ = std::clamp(detail_desc_scroll_, 0.0f, desc_max);
+
+    SDL_Rect desc_clip{static_cast<int>(layout.content_left),
+                       static_cast<int>(layout.description_top),
+                       static_cast<int>(layout.content_right - layout.content_left),
+                       static_cast<int>(desc_view_h)};
+    SDL_SetRenderClipRect(renderer_.handle(), &desc_clip);
+    float desc_y = layout.description_top - detail_desc_scroll_;
+    for (const auto& line : desc_lines) {
+        body_font_.draw_text(line.c_str(), layout.content_left, desc_y, {176, 184, 200, 255});
+        desc_y += desc_line_h;
+    }
+    SDL_SetRenderClipRect(renderer_.handle(), nullptr);
+
+    // 两个板块之间：与图标栏目下方样式一致的横线
+    renderer_.fill_rect(center.x + 24.0f, layout.description_bottom, center.width - 48.0f, 1.0f,
+                        {60, 68, 86, 220});
+
+    const float stats_line_h = body_font_.line_height() + 10.0f;
+    const float stats_content_h = static_cast<float>(selected_skill.stat_count) * stats_line_h;
+    const float stats_view_h = layout.stats_bottom - layout.stats_top;
+    const float stats_max = (std::max)(0.0f, stats_content_h - stats_view_h);
+    detail_stats_scroll_ = std::clamp(detail_stats_scroll_, 0.0f, stats_max);
+
+    SDL_Rect stats_clip{static_cast<int>(layout.content_left),
+                        static_cast<int>(layout.stats_top),
+                        static_cast<int>(layout.content_right - layout.content_left),
+                        static_cast<int>(stats_view_h)};
+    SDL_SetRenderClipRect(renderer_.handle(), &stats_clip);
+    float stats_y = layout.stats_top - detail_stats_scroll_;
+    for (int i = 0; i < selected_skill.stat_count; ++i) {
+        body_font_.draw_text(selected_skill.stat_lines[i], layout.content_left, stats_y,
+                             {200, 208, 224, 255});
+        stats_y += stats_line_h;
+    }
+    SDL_SetRenderClipRect(renderer_.handle(), nullptr);
+
+    // 隐藏滚动条：内容溢出且鼠标位于该板块时才显示
+    float detail_mouse_x = 0.0f;
+    float detail_mouse_y = 0.0f;
+    SDL_GetMouseState(&detail_mouse_x, &detail_mouse_y);
+    const bool over_left =
+        detail_mouse_x >= layout.content_left && detail_mouse_x <= layout.content_right;
+    if (desc_max > 0.0f && over_left && detail_mouse_y >= layout.description_top &&
+        detail_mouse_y <= layout.description_bottom) {
+        const float thumb_h = (std::max)(24.0f, desc_view_h * desc_view_h / desc_content_h);
+        const float thumb_y =
+            layout.description_top + (desc_view_h - thumb_h) * (detail_desc_scroll_ / desc_max);
+        renderer_.fill_rect(layout.content_right - 2.0f, layout.description_top, 3.0f, desc_view_h,
+                            {40, 46, 60, 160});
+        renderer_.fill_rect(layout.content_right - 2.0f, thumb_y, 3.0f, thumb_h,
+                            {120, 132, 156, 200});
+    }
+    if (stats_max > 0.0f && over_left && detail_mouse_y >= layout.stats_top &&
+        detail_mouse_y <= layout.stats_bottom) {
+        const float thumb_h = (std::max)(24.0f, stats_view_h * stats_view_h / stats_content_h);
+        const float thumb_y =
+            layout.stats_top + (stats_view_h - thumb_h) * (detail_stats_scroll_ / stats_max);
+        renderer_.fill_rect(layout.content_right - 2.0f, layout.stats_top, 3.0f, stats_view_h,
+                            {40, 46, 60, 160});
+        renderer_.fill_rect(layout.content_right - 2.0f, thumb_y, 3.0f, thumb_h,
+                            {120, 132, 156, 200});
+    }
 
     // 右侧：暂时留空
     const char* empty_text = "暂无内容";
@@ -2041,15 +1737,40 @@ void GameClient::send_action(glory::net::ActionType action_type) {
               glory::config::kChannelControl);
 }
 
+void GameClient::send_hello() {
+    if (!connected_) {
+        return;
+    }
+    glory::net::Hello hello;
+    hello.character_id = local_character_index_;
+    const std::vector<uint8_t> packet = glory::net::encode_hello(hello);
+    net_.send(server_peer_id_, packet.data(), packet.size(), true,
+              glory::config::kChannelControl);
+}
+
 void GameClient::handle_skill_key(AimSkill skill) {
+    // 引导中不允许再次触发技能
+    if (channeling_) {
+        return;
+    }
     // 冷却中不允许瞄准，也不允许双击快速释放
     if (!skill_ready(skill)) {
         return;
     }
 
     const uint64_t now = SDL_GetTicks();
-    // 短时间内再次按下同一技能键：快速释放
-    if (skill == last_skill_key_ && now - last_skill_key_ms_ <= kSkillDoubleTapMs) {
+    const auto& skills =
+        glory::characters::character_at(local_character_index_).metadata().skills;
+    const int slot = skill == AimSkill::SkillQ
+                         ? static_cast<int>(glory::characters::SkillSlot::SkillQ)
+                         : (skill == AimSkill::SkillE
+                                ? static_cast<int>(glory::characters::SkillSlot::SkillE)
+                                : static_cast<int>(glory::characters::SkillSlot::SkillR));
+    const bool channeled =
+        skills[slot].effect == glory::characters::SkillEffectKind::ChannelBeam;
+
+    // 短时间内再次按下同一技能键：快速释放（引导技能必须按住左键，不参与快放）
+    if (!channeled && skill == last_skill_key_ && now - last_skill_key_ms_ <= kSkillDoubleTapMs) {
         aiming_skill_ = skill;
         cast_aimed_skill();
         last_skill_key_ = AimSkill::None;
@@ -2073,7 +1794,156 @@ void GameClient::cancel_aiming() {
     last_skill_key_ms_ = 0;
 }
 
+void GameClient::stop_channel() {
+    if (!channeling_) {
+        return;
+    }
+    channeling_ = false;
+    channel_server_active_ = false;
+    if (connected_) {
+        send_action(glory::net::ActionType::SkillStop);
+    }
+    // 引导结束后才开始冷却倒计时
+    const auto& skill = glory::characters::character_at(local_character_index_)
+                            .metadata()
+                            .skills[channel_slot_];
+    if (channel_slot_ == static_cast<int>(glory::characters::SkillSlot::SkillE)) {
+        skill_cooldown_e_ = skill.cooldown;
+    }
+    aiming_skill_ = AimSkill::None;
+    last_skill_key_ = AimSkill::None;
+    last_skill_key_ms_ = 0;
+}
+
+// 服务器已结束引导（蓝耗尽 / 到时 / 被停止）时，本地同步收尾
+void GameClient::finish_channel_locally() {
+    if (!channeling_) {
+        return;
+    }
+    channeling_ = false;
+    channel_server_active_ = false;
+    const auto& skill = glory::characters::character_at(local_character_index_)
+                            .metadata()
+                            .skills[channel_slot_];
+    if (channel_slot_ == static_cast<int>(glory::characters::SkillSlot::SkillE)) {
+        skill_cooldown_e_ = skill.cooldown;
+    }
+    aiming_skill_ = AimSkill::None;
+    last_skill_key_ = AimSkill::None;
+    last_skill_key_ms_ = 0;
+}
+
+void GameClient::toggle_range_char_select() {
+    range_char_select_ = !range_char_select_;
+    if (range_char_select_) {
+        if (channeling_) {
+            stop_channel();
+        }
+        cancel_aiming();
+    }
+}
+
+void GameClient::select_character_in_range(int index) {
+    if (index < 0 || index >= glory::characters::character_count()) {
+        return;
+    }
+    range_char_select_ = false;
+    if (channeling_) {
+        stop_channel();
+    }
+    cancel_aiming();
+    // 切换角色后本地冷却清零，服务器会在重新握手时重置面板与状态
+    skill_cooldown_q_ = 0.0f;
+    skill_cooldown_e_ = 0.0f;
+    skill_cooldown_r_ = 0.0f;
+    local_character_index_ = static_cast<uint8_t>(index);
+    selected_character_index_ = index;
+    send_hello();
+    glory::log_info("靶场切换角色：%s", glory::characters::character_at(index).metadata().name);
+}
+
+void GameClient::handle_range_char_select_click(float x, float y) {
+    for (int i = 0; i < glory::characters::character_count(); ++i) {
+        if (point_in_rect(x, y, range_char_row_rect(i))) {
+            select_character_in_range(i);
+            return;
+        }
+    }
+}
+
+void GameClient::render_range_char_select() {
+    constexpr float kWidth = glory::config::kWorldWidth;
+    constexpr float kHeight = glory::config::kWorldHeight;
+
+    // 半透明遮罩 + 面板
+    renderer_.fill_rect(0.0f, 0.0f, kWidth, kHeight, {0, 0, 0, 150});
+    const MenuRect panel = range_char_panel_rect();
+    fill_rounded_rect(renderer_, panel, 16.0f, {26, 30, 42, 246});
+    renderer_.draw_rect(panel.x, panel.y, panel.width, panel.height, {95, 110, 140, 255});
+
+    ui_font_.draw_text("切换角色", panel.x + 24.0f, panel.y + 18.0f, {255, 238, 205, 255});
+    body_font_.draw_text("点击角色立即切换 · P / Esc 关闭", panel.x + 24.0f, panel.y + 54.0f,
+                         {140, 150, 170, 255});
+
+    float mouse_x = 0.0f;
+    float mouse_y = 0.0f;
+    SDL_GetMouseState(&mouse_x, &mouse_y);
+
+    for (int i = 0; i < glory::characters::character_count(); ++i) {
+        const auto& meta = glory::characters::character_at(i).metadata();
+        const MenuRect row = range_char_row_rect(i);
+        const bool hovered = point_in_rect(mouse_x, mouse_y, row);
+        const bool current = i == static_cast<int>(local_character_index_);
+        const glory::Color fill =
+            hovered ? glory::Color{48, 58, 78, 245} : glory::Color{36, 42, 56, 235};
+        fill_rounded_rect(renderer_, row, 10.0f, fill);
+        const glory::Color border = current ? glory::Color{236, 192, 110, 255}
+                                            : glory::Color{70, 80, 100, 220};
+        renderer_.draw_rect(row.x, row.y, row.width, row.height, border);
+
+        body_font_.draw_text(meta.name, row.x + 18.0f, row.y + 15.0f,
+                             current ? glory::Color{255, 220, 150, 255}
+                                     : glory::Color{235, 240, 250, 255});
+        const float subtitle_width = body_font_.measure_text(meta.subtitle);
+        body_font_.draw_text(meta.subtitle, row.x + row.width - subtitle_width - 18.0f,
+                             row.y + 16.0f, {150, 160, 180, 255});
+    }
+
+    const char* hint = "P 打开 / 关闭角色切换";
+    const float hint_width = body_font_.measure_text(hint);
+    body_font_.draw_text(hint, panel.x + (panel.width - hint_width) * 0.5f,
+                         panel.y + panel.height - 32.0f, {130, 140, 160, 255});
+}
+
 void GameClient::cast_aimed_skill() {
+    // 瞄准期间状态可能变化（如法力被消耗），释放前再校验一次
+    if (aiming_skill_ == AimSkill::None || !skill_ready(aiming_skill_)) {
+        cancel_aiming();
+        return;
+    }
+
+    const auto& skills =
+        glory::characters::character_at(local_character_index_).metadata().skills;
+    const int slot = aiming_skill_ == AimSkill::SkillQ
+                         ? static_cast<int>(glory::characters::SkillSlot::SkillQ)
+                         : (aiming_skill_ == AimSkill::SkillE
+                                ? static_cast<int>(glory::characters::SkillSlot::SkillE)
+                                : static_cast<int>(glory::characters::SkillSlot::SkillR));
+
+    // 引导技能：按下后进入持续引导，直到松开左键 / 达到最大时间
+    if (skills[slot].effect == glory::characters::SkillEffectKind::ChannelBeam) {
+        channeling_ = true;
+        channel_server_active_ = false;
+        channel_slot_ = slot;
+        channel_elapsed_ = 0.0f;
+        // 目前引导技能固定在 E 槽
+        send_action(glory::net::ActionType::SkillE);
+        aiming_skill_ = AimSkill::None;
+        last_skill_key_ = AimSkill::None;
+        last_skill_key_ms_ = 0;
+        return;
+    }
+
     switch (aiming_skill_) {
     case AimSkill::SkillQ:
         send_action(glory::net::ActionType::SkillQ);
@@ -2096,29 +1966,64 @@ void GameClient::cast_aimed_skill() {
 }
 
 bool GameClient::skill_ready(AimSkill skill) const {
+    int slot = -1;
     switch (skill) {
     case AimSkill::SkillQ:
-        return skill_cooldown_q_ <= 0.0f;
+        if (skill_cooldown_q_ > 0.0f) {
+            return false;
+        }
+        slot = static_cast<int>(glory::characters::SkillSlot::SkillQ);
+        break;
     case AimSkill::SkillE:
-        return skill_cooldown_e_ <= 0.0f;
+        if (skill_cooldown_e_ > 0.0f) {
+            return false;
+        }
+        slot = static_cast<int>(glory::characters::SkillSlot::SkillE);
+        break;
     case AimSkill::SkillR:
-        return skill_cooldown_r_ <= 0.0f;
+        if (skill_cooldown_r_ > 0.0f) {
+            return false;
+        }
+        slot = static_cast<int>(glory::characters::SkillSlot::SkillR);
+        break;
     default:
         return true;
     }
+
+    // 法力不足时同样不允许进入瞄准或释放
+    const auto& skill_meta =
+        glory::characters::character_at(local_character_index_).metadata().skills[slot];
+    const auto it = players_.find(local_player_id_);
+    const float mana = it != players_.end() ? it->second.mana : 0.0f;
+    if (skill_meta.effect == glory::characters::SkillEffectKind::ChannelBeam) {
+        // 引导技能需要至少一点法力才能开始
+        return mana > 0.001f;
+    }
+    return mana + 0.001f >= skill_meta.mana_cost;
 }
 
 void GameClient::start_skill_cooldown(AimSkill skill) {
+    const auto& skills =
+        glory::characters::character_at(local_character_index_).metadata().skills;
     switch (skill) {
-    case AimSkill::SkillQ:
-        skill_cooldown_q_ = glory::config::kSkillZoneCooldown;
+    case AimSkill::SkillQ: {
+        const auto& s = skills[static_cast<int>(glory::characters::SkillSlot::SkillQ)];
+        skill_cooldown_q_ = s.cooldown + s.duration;
         break;
-    case AimSkill::SkillE:
-        skill_cooldown_e_ = glory::config::kSkillDashCooldown;
+    }
+    case AimSkill::SkillE: {
+        const auto& s = skills[static_cast<int>(glory::characters::SkillSlot::SkillE)];
+        // 引导技能在结束后单独计冷却，这里不额外叠加持续时间
+        skill_cooldown_e_ =
+            s.effect == glory::characters::SkillEffectKind::ChannelBeam ? s.cooldown
+                                                                        : s.cooldown + s.duration;
         break;
-    case AimSkill::SkillR:
-        skill_cooldown_r_ = glory::config::kUltimateCooldown;
+    }
+    case AimSkill::SkillR: {
+        const auto& s = skills[static_cast<int>(glory::characters::SkillSlot::SkillR)];
+        skill_cooldown_r_ = s.cooldown + s.duration;
         break;
+    }
     default:
         break;
     }
@@ -2154,48 +2059,122 @@ void GameClient::draw_skill_indicator() {
                            std::clamp(position.y, 0.0f, glory::config::kWorldHeight)};
     };
 
+    const auto& skills =
+        glory::characters::character_at(local_character_index_).metadata().skills;
+    const auto& q_skill = skills[static_cast<int>(glory::characters::SkillSlot::SkillQ)];
+    const auto& e_skill = skills[static_cast<int>(glory::characters::SkillSlot::SkillE)];
+    const auto& r_skill = skills[static_cast<int>(glory::characters::SkillSlot::SkillR)];
+
     if (aiming_skill_ == AimSkill::SkillQ) {
-        renderer_.draw_circle(origin.x, origin.y, glory::config::kSkillZoneMaxCastDistance,
-                              range_outline);
-        const glory::Vec2 offset = cursor - origin;
-        const float distance = offset.length();
-        glory::Vec2 center = cursor;
-        if (distance > glory::config::kSkillZoneMaxCastDistance) {
-            center = origin +
-                     offset * (glory::config::kSkillZoneMaxCastDistance / distance);
+        glory::Vec2 offset = cursor - origin;
+        if (offset.length_squared() <= 1.0f) {
+            offset = {1.0f, 0.0f};
         }
-        center = clamp_world(center);
-        renderer_.fill_circle(center.x, center.y, glory::config::kSkillZoneRadius, fill);
-        renderer_.draw_circle(center.x, center.y, glory::config::kSkillZoneRadius, outline);
-        renderer_.fill_circle(center.x, center.y, 3.0f, outline);
+        glory::Vec2 direction = offset.normalized();
+        if (q_skill.effect == glory::characters::SkillEffectKind::MovingWave) {
+            // 波浪墙：瞄准时直接显示完整推进走廊，方向跟随鼠标
+            const glory::Vec2 end = origin + direction * q_skill.range;
+            const glory::Vec2 perpendicular{-direction.y, direction.x};
+            const float half = q_skill.width * 0.5f;
+            renderer_.draw_line(origin.x + perpendicular.x * half, origin.y + perpendicular.y * half,
+                                end.x + perpendicular.x * half, end.y + perpendicular.y * half,
+                                range_outline);
+            renderer_.draw_line(origin.x - perpendicular.x * half, origin.y - perpendicular.y * half,
+                                end.x - perpendicular.x * half, end.y - perpendicular.y * half,
+                                range_outline);
+            renderer_.draw_line(end.x + perpendicular.x * half, end.y + perpendicular.y * half,
+                                end.x - perpendicular.x * half, end.y - perpendicular.y * half,
+                                outline);
+        } else {
+            renderer_.draw_circle(origin.x, origin.y, q_skill.range, range_outline);
+            const float distance = offset.length();
+            glory::Vec2 center = cursor;
+            if (distance > q_skill.range) {
+                center = origin + direction * q_skill.range;
+            }
+            center = clamp_world(center);
+            renderer_.fill_circle(center.x, center.y, q_skill.radius, fill);
+            renderer_.draw_circle(center.x, center.y, q_skill.radius, outline);
+            renderer_.fill_circle(center.x, center.y, 3.0f, outline);
+        }
     } else if (aiming_skill_ == AimSkill::SkillE) {
-        glory::Vec2 direction = cursor - origin;
-        if (direction.length_squared() <= 1.0f) {
-            direction = {1.0f, 0.0f};
+        glory::Vec2 offset = cursor - origin;
+        if (offset.length_squared() <= 1.0f) {
+            offset = {1.0f, 0.0f};
         }
-        direction = direction.normalized();
-        const glory::Vec2 end = clamp_world(origin + direction * glory::config::kSkillDashDistance);
+        const glory::Vec2 direction = offset.normalized();
+        const glory::Vec2 end = clamp_world(origin + direction * e_skill.range);
         const glory::Vec2 perpendicular{-direction.y, direction.x};
-        for (int i = -1; i <= 1; ++i) {
-            const float side = static_cast<float>(i) * 5.0f;
-            renderer_.draw_line(origin.x + perpendicular.x * side,
-                                origin.y + perpendicular.y * side,
-                                end.x + perpendicular.x * side,
-                                end.y + perpendicular.y * side, outline);
+        if (e_skill.effect == glory::characters::SkillEffectKind::ChannelBeam) {
+            // 引导光束：显示固定宽度的光束预览
+            const float half = e_skill.width * 0.5f;
+            renderer_.draw_line(origin.x + perpendicular.x * half, origin.y + perpendicular.y * half,
+                                end.x + perpendicular.x * half, end.y + perpendicular.y * half,
+                                outline);
+            renderer_.draw_line(origin.x - perpendicular.x * half, origin.y - perpendicular.y * half,
+                                end.x - perpendicular.x * half, end.y - perpendicular.y * half,
+                                outline);
+            renderer_.draw_line(end.x + perpendicular.x * half, end.y + perpendicular.y * half,
+                                end.x - perpendicular.x * half, end.y - perpendicular.y * half,
+                                outline);
+        } else {
+            for (int i = -1; i <= 1; ++i) {
+                const float side = static_cast<float>(i) * 5.0f;
+                renderer_.draw_line(origin.x + perpendicular.x * side,
+                                    origin.y + perpendicular.y * side,
+                                    end.x + perpendicular.x * side,
+                                    end.y + perpendicular.y * side, outline);
+            }
+            const glory::Vec2 back = end - direction * 16.0f;
+            renderer_.fill_triangle(end.x, end.y, back.x + perpendicular.x * 9.0f,
+                                    back.y + perpendicular.y * 9.0f,
+                                    back.x - perpendicular.x * 9.0f,
+                                    back.y - perpendicular.y * 9.0f, outline);
         }
-        const glory::Vec2 back = end - direction * 16.0f;
-        renderer_.fill_triangle(end.x, end.y, back.x + perpendicular.x * 9.0f,
-                                back.y + perpendicular.y * 9.0f, back.x - perpendicular.x * 9.0f,
-                                back.y - perpendicular.y * 9.0f, outline);
     } else if (aiming_skill_ == AimSkill::SkillR) {
-        renderer_.fill_circle(origin.x, origin.y, glory::config::kUltimateRadius, fill);
-        renderer_.draw_circle(origin.x, origin.y, glory::config::kUltimateRadius, outline);
+        if (r_skill.effect == glory::characters::SkillEffectKind::PersistentZone) {
+            // 固定法阵：在鼠标位置显示作用范围，受最大施法距离限制
+            const glory::Vec2 offset = cursor - origin;
+            const float distance = offset.length();
+            glory::Vec2 center = cursor;
+            if (distance > r_skill.range && distance > 0.001f) {
+                center = origin + offset * (r_skill.range / distance);
+            }
+            center = clamp_world(center);
+            renderer_.fill_circle(center.x, center.y, r_skill.radius, fill);
+            renderer_.draw_circle(center.x, center.y, r_skill.radius, outline);
+            renderer_.fill_circle(center.x, center.y, 3.0f, outline);
+        } else {
+            renderer_.fill_circle(origin.x, origin.y, r_skill.radius, fill);
+            renderer_.draw_circle(origin.x, origin.y, r_skill.radius, outline);
+        }
     }
 }
 
 void GameClient::update(float dt) {
     if (state_ != AppState::Range) {
         return;
+    }
+
+    channel_visual_time_ += dt;
+    if (channeling_) {
+        channel_elapsed_ += dt;
+        const auto& skill = glory::characters::character_at(local_character_index_)
+                                .metadata()
+                                .skills[channel_slot_];
+        if (channel_elapsed_ >= skill.duration) {
+            stop_channel();
+        } else if (!channel_server_active_ && channel_elapsed_ >= 0.5f) {
+            // 服务器迟迟未确认引导（可能被拒绝），本地收尾避免卡住特效
+            stop_channel();
+        } else {
+            const auto it = players_.find(local_player_id_);
+            const float mana = it != players_.end() ? it->second.mana : 0.0f;
+            // 蓝量不足以支撑下一次引导消耗时停止（兜底，正常由服务器状态同步）
+            if (mana < 0.5f) {
+                stop_channel();
+            }
+        }
     }
 
     float move_x = 0.0f;
@@ -2219,6 +2198,10 @@ void GameClient::update(float dt) {
     glory::Vec2 move{move_x, move_y};
     if (move.length_squared() > 1.0f) {
         move = move.normalized();
+    }
+    // 角色切换面板打开时停止移动
+    if (range_char_select_) {
+        move = glory::Vec2{};
     }
 
     // 简单平滑，隐藏 30Hz 快照带来的抖动
@@ -2245,7 +2228,7 @@ void GameClient::update(float dt) {
     // 推进攻击轨迹动画
     for (auto it = attack_animations_.begin(); it != attack_animations_.end();) {
         it->second.elapsed += dt;
-        if (it->second.elapsed >= kAttackSweepSeconds + kAttackFadeSeconds) {
+        if (it->second.elapsed >= it->second.duration) {
             it = attack_animations_.erase(it);
         } else {
             ++it;
@@ -2257,7 +2240,7 @@ void GameClient::update(float dt) {
     // 推进技能特效
     for (auto it = skill_animations_.begin(); it != skill_animations_.end();) {
         it->elapsed += dt;
-        if (it->elapsed >= skill_fx_duration(it->action)) {
+        if (it->elapsed >= character_client_for(it->character_index).skill_fx_duration(it->slot)) {
             it = skill_animations_.erase(it);
         } else {
             ++it;
@@ -2331,15 +2314,10 @@ void GameClient::render() {
 
     // 技能特效（绘制在角色下方）
     for (const auto& anim : skill_animations_) {
-        if (anim.action == glory::net::ActionType::SkillE) {
-            draw_dash_trail(renderer_, anim.position, anim.end_position, anim.elapsed);
-        } else if (anim.action == glory::net::ActionType::SkillQ) {
-            draw_fire_zone(renderer_, anim.position, glory::config::kSkillZoneRadius,
-                           anim.elapsed, kZoneFxSeconds);
-        } else if (anim.action == glory::net::ActionType::SkillR) {
-            draw_fire_burst(renderer_, anim.position, glory::config::kUltimateRadius,
-                            anim.elapsed, kUltimateFxSeconds);
-        }
+        const auto& character_client = character_client_for(anim.character_index);
+        character_client.draw_skill_fx(
+            renderer_, anim.slot,
+            glory::characters::SkillFxContext{anim.position, anim.end_position, anim.elapsed});
     }
 
     // 地图中心的无限生命靶子
@@ -2355,6 +2333,10 @@ void GameClient::render() {
         renderer_.draw_circle(target_position_.x, target_position_.y, radius, ring);
         renderer_.draw_circle(target_position_.x, target_position_.y, radius * 0.55f, ring);
         renderer_.fill_circle(target_position_.x, target_position_.y, radius * 0.16f, ring);
+
+        // 靶子血条：敌军红色
+        draw_health_bar(renderer_, target_position_, radius, target_health_, target_max_health_,
+                        {235, 90, 70, 255});
     }
 
     for (const auto& [id, view] : players_) {
@@ -2368,15 +2350,32 @@ void GameClient::render() {
         renderer_.fill_circle(view.position.x, view.position.y, radius, body);
         renderer_.draw_circle(view.position.x, view.position.y, radius, outline);
         draw_attack_arrow(renderer_, view.position, radius, view.aim);
+
+        // 单位血条：我方/友军浅绿色
+        draw_health_bar(renderer_, view.position, radius, view.health, view.max_health,
+                        {150, 230, 150, 255});
+
+        // 引导光束：跟随玩家位置与当前朝向
+        if (view.channeling || (is_local && channeling_)) {
+            const auto& skill =
+                glory::characters::character_at(view.character_index)
+                    .metadata()
+                    .skills[static_cast<int>(glory::characters::SkillSlot::SkillE)];
+            const glory::characters::ChannelFxContext context{
+                view.position, view.aim, channel_visual_time_, skill.range, skill.width};
+            character_client_for(view.character_index).draw_channel(renderer_, context);
+        }
     }
 
-    // 绘制普通攻击横扫轨迹
+    // 绘制普通攻击轨迹：以发射瞬间的位置为锚点，不随施法者移动
     for (const auto& [id, anim] : attack_animations_) {
-        const auto player_it = players_.find(id);
-        if (player_it == players_.end()) {
-            continue;
-        }
-        draw_attack_trail(renderer_, player_it->second.position, anim.aim_angle, anim.elapsed);
+        character_client_for(anim.character_index)
+            .draw_attack_trail(renderer_, anim.origin, anim.aim_angle, anim.elapsed);
+    }
+
+    // 靶场角色切换面板（最上层）
+    if (range_char_select_) {
+        render_range_char_select();
     }
 
     renderer_.present();

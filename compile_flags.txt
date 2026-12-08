@@ -2,5 +2,6 @@
 -std=c++20
 -Isrc/shared/include
 -Isrc/engine/include
+-Isrc/characters/include
 -ID:/Libraries/SDL3-temp/SDL3-3.4.12/include
 -ID:/Libraries/enet-temp/enet-master/include

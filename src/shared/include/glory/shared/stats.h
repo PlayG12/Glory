@@ -10,9 +10,9 @@ constexpr float kMainAttackPerPoint = 0.005f;      // 主属性 1 点 = 0.5% 攻
 constexpr float kSecondaryAttackPerPoint = 0.0025f; // 副属性 1 点 = 0.25% 攻击
 constexpr float kSecondaryDefensePerPoint = 0.001f; // 副属性 1 点 = 0.1% 防御
 
-// 力量 / 智力 -> 生命 / 法力（无上限，系数暂定，可调）
-constexpr float kHealthPerStrength = 0.01f;  // 力量 1 点 = 1% 生命上限
-constexpr float kManaPerIntellect = 0.02f;   // 智力 1 点 = 2% 法力上限
+// 力量 / 智识 -> 生命 / 法力
+constexpr float kHealthPerStrength = 0.01f;   // 力量 1 点 = 1% 生命上限
+constexpr float kManaPerIntellectFlat = 2.0f; // 智识 1 点 = +2 点法力上限
 
 // 敏捷 -> 移动速度
 constexpr float kMoveSpeedBonusCap = 0.60f;   // 最多 +60%，即 1.6 倍
@@ -24,8 +24,15 @@ constexpr float kCooldownHalfPoint = 60.0f;
 
 // 意志 -> 受疗加成与承伤减免
 constexpr float kHealingBonusCap = 0.40f;
+constexpr float kHealingHalfPoint = 80.0f;
 constexpr float kDamageReductionCap = 0.35f;
-constexpr float kWillHalfPoint = 80.0f;
+constexpr float kDamageReductionHalfPoint = 120.0f;
+
+// 智识 / 意志 -> 法力恢复效率（递减饱和曲线，无限接近上限）
+constexpr float kManaRegenIntellectCap = 0.30f;      // 智识最多 +30%
+constexpr float kManaRegenIntellectHalfPoint = 80.0f;
+constexpr float kManaRegenWillCap = 0.15f;           // 意志最多 +15%
+constexpr float kManaRegenWillHalfPoint = 80.0f;
 
 // 伤害保底
 constexpr float kMinDamage = 1.0f;
@@ -58,6 +65,7 @@ struct BaseStats {
     float defense = 0.0f;
     float health = 0.0f;
     float mana = 0.0f;
+    float mana_regen = 0.0f; // 每分钟基础法力恢复
     float move_speed = 0.0f;
 };
 
@@ -71,6 +79,7 @@ struct BonusStats {
     float health_ratio = 0.0f;
     float mana_flat = 0.0f;
     float mana_ratio = 0.0f;
+    float mana_regen_ratio = 0.0f;
     float healing_received_ratio = 0.0f;
     float damage_reduction_ratio = 0.0f;
 };
@@ -81,6 +90,7 @@ struct CharacterStats {
     float defense_power = 0.0f;
     float max_health = 0.0f;
     float max_mana = 0.0f;
+    float mana_regen = 0.0f; // 每分钟实际法力恢复
     float move_speed = 0.0f;
     float skill_cooldown_reduction = 0.0f;
     float healing_bonus = 0.0f;
@@ -94,9 +104,6 @@ struct CharacterDefinition {
     AttributeRole role;
     Attributes attributes;
 };
-
-// 格洛里恩：主属性力量，副属性智识
-const CharacterDefinition& gloryn();
 
 float attribute_value(const Attributes& attributes, Attribute attribute);
 
@@ -113,6 +120,10 @@ float compute_max_health(const Attributes& attributes, const BaseStats& base,
                          const BonusStats& bonus);
 float compute_max_mana(const Attributes& attributes, const BaseStats& base,
                        const BonusStats& bonus);
+
+// 法力恢复：基础恢复 ×（1 + 智识加成 + 意志加成 + 额外系数），单位每分钟
+float compute_mana_regen(const Attributes& attributes, const BaseStats& base,
+                         float extra_ratio = 0.0f);
 
 float compute_move_speed(float base_speed, float agility);
 float compute_skill_cooldown_reduction(float agility, float extra_reduction = 0.0f);
