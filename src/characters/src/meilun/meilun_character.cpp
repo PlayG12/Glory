@@ -33,11 +33,20 @@ public:
 
         const auto& skills = metadata().skills;
         if (slot == SkillSlot::SkillQ) {
-            // 波浪墙从施法者位置向前推进；伤害由服务器的移动墙效果结算
+            // 回旋水刃：从施法者位置朝朝向飞出，去程/回程由服务器效果推进
             const Vec2 direction{std::cos(context.aim_angle), std::sin(context.aim_angle)};
             const float range = skills[static_cast<int>(SkillSlot::SkillQ)].range;
             result.end_position = context.caster_position + direction * range;
             result.hits_target = false;
+        } else if (slot == SkillSlot::SkillE) {
+            // 潮涌新星：以自身为中心的瞬时范围爆发
+            const auto& skill = skills[static_cast<int>(SkillSlot::SkillE)];
+            const float judge =
+                config::kTargetRadius * (1.0f - config::kTargetHitDepthRatio);
+            result.position = context.caster_position;
+            result.end_position = context.caster_position;
+            result.hits_target =
+                (target - context.caster_position).length() <= skill.radius + judge;
         } else if (slot == SkillSlot::SkillR) {
             // 阵法落在鼠标位置，最远不超过射程
             const float range = skills[static_cast<int>(SkillSlot::SkillR)].range;

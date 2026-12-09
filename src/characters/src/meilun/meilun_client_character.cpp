@@ -14,10 +14,13 @@ public:
 
     float skill_fx_duration(SkillSlot slot) const override {
         const auto& skill = metadata().skills[static_cast<int>(slot)];
-        if (slot == SkillSlot::SkillQ || slot == SkillSlot::SkillR) {
+        if (slot == SkillSlot::SkillQ || slot == SkillSlot::SkillE) {
+            return skill.fx_duration;
+        }
+        if (slot == SkillSlot::SkillR) {
             return skill.duration;
         }
-        return 0.0f; // 普通攻击与引导技能不产生独立特效动画
+        return 0.0f; // 普通攻击不产生独立特效动画
     }
 
     float attack_fade_seconds() const override {
@@ -39,9 +42,12 @@ public:
                        const SkillFxContext& context) const override {
         const auto& skill = metadata().skills[static_cast<int>(slot)];
         if (slot == SkillSlot::SkillQ) {
-            glory::characters::meilun::draw_wave_wall(renderer, context.position,
-                                                      context.end_position, skill.width,
-                                                      context.elapsed, skill.duration);
+            glory::characters::meilun::draw_water_boomerang(
+                renderer, context.position, context.end_position, skill.speed, skill.width,
+                context.elapsed);
+        } else if (slot == SkillSlot::SkillE) {
+            glory::characters::meilun::draw_tidal_nova(renderer, context.position, skill.radius,
+                                                       context.elapsed, skill.fx_duration);
         } else if (slot == SkillSlot::SkillR) {
             glory::characters::meilun::draw_magic_zone(renderer, context.position, skill.radius,
                                                        context.elapsed, skill.duration);

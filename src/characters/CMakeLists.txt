@@ -7,6 +7,12 @@ add_library(glory_characters STATIC
     src/meilun/meilun.cpp
     src/meilun/meilun_server.cpp
     src/meilun/meilun_character.cpp
+    src/raine/raine.cpp
+    src/raine/raine_server.cpp
+    src/raine/raine_character.cpp
+    src/panyue/panyue.cpp
+    src/panyue/panyue_server.cpp
+    src/panyue/panyue_character.cpp
 )
 target_include_directories(glory_characters PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(glory_characters PUBLIC glory::shared glory::stats)
@@ -19,6 +25,10 @@ add_library(glory_characters_client STATIC
     src/gloryn/gloryn_client_character.cpp
     src/meilun/meilun_client.cpp
     src/meilun/meilun_client_character.cpp
+    src/raine/raine_client.cpp
+    src/raine/raine_client_character.cpp
+    src/panyue/panyue_client.cpp
+    src/panyue/panyue_client_character.cpp
 )
 target_include_directories(glory_characters_client PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(glory_characters_client PUBLIC glory::characters glory::render)

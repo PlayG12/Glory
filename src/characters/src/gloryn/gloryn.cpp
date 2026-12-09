@@ -104,6 +104,28 @@ CharacterMetadata make_metadata() {
         skill.stat_lines[7] = "法力消耗：125";
         skill.stat_count = 8;
     }
+    // 天赋
+    meta.talents[0].name = "焚心";
+    meta.talents[0].description = "技能造成的伤害提高 12%。";
+    meta.talents[0].icon = TalentIcon::Flame;
+    meta.talents[0].accent_r = 255;
+    meta.talents[0].accent_g = 150;
+    meta.talents[0].accent_b = 60;
+
+    meta.talents[1].name = "余烬";
+    meta.talents[1].description = "普通攻击命中后额外灼烧目标，造成其最大生命 2% 的火焰伤害。";
+    meta.talents[1].icon = TalentIcon::Burst;
+    meta.talents[1].accent_r = 255;
+    meta.talents[1].accent_g = 110;
+    meta.talents[1].accent_b = 70;
+
+    meta.talents[2].name = "熔火之躯";
+    meta.talents[2].description = "生命上限 +200、防御力 +20；生命低于 50% 时攻击力额外 +15%。";
+    meta.talents[2].icon = TalentIcon::Shield;
+    meta.talents[2].accent_r = 255;
+    meta.talents[2].accent_g = 200;
+    meta.talents[2].accent_b = 110;
+
     return meta;
 }
 

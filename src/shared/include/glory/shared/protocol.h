@@ -43,6 +43,7 @@ enum class SurroundingsType : uint8_t {
 struct Hello {
     uint16_t version = config::kProtocolVersion;
     uint8_t character_id = 0; // 客户端选择的角色（注册表索引）
+    uint8_t talent_id = 0;    // 客户端装备的天赋索引
 };
 
 struct Welcome {
@@ -51,6 +52,7 @@ struct Welcome {
     float world_width = config::kWorldWidth;
     float world_height = config::kWorldHeight;
     uint8_t character_id = 0; // 服务器确认的角色
+    uint8_t talent_id = 0;    // 服务器确认的天赋
 };
 
 struct Input {
@@ -70,6 +72,12 @@ struct PlayerState {
     float health = 0.0f;
     float max_health = 0.0f;
     bool channeling = false;
+    // 实时角色数值（用于底部状态栏）
+    float attack_power = 0.0f;
+    float defense_power = 0.0f;
+    float move_speed = 0.0f;
+    float health_regen = 0.0f; // 每分钟
+    float mana_regen = 0.0f;   // 每分钟
 };
 
 struct Snapshot {
@@ -80,6 +88,8 @@ struct Snapshot {
     float target_flash = 0.0f; // 靶子受击高亮剩余时间
     float target_health = 0.0f;
     float target_max_health = 0.0f;
+    uint8_t target_electro_stacks = 0; // 靶子当前感电层数
+    bool target_slowed = false;        // 靶子是否被减速
 };
 
 struct Action {
@@ -203,12 +213,14 @@ inline std::vector<uint8_t> encode_hello(const Hello& message) {
     writer.u8(static_cast<uint8_t>(MsgType::Hello));
     writer.u16(message.version);
     writer.u8(message.character_id);
+    writer.u8(message.talent_id);
     return writer.take();
 }
 
 inline bool decode_hello(Reader& reader, Hello& message) {
     message.version = reader.u16();
     message.character_id = reader.u8();
+    message.talent_id = reader.u8();
     return reader.ok();
 }
 
@@ -220,6 +232,7 @@ inline std::vector<uint8_t> encode_welcome(const Welcome& message) {
     writer.f32(message.world_width);
     writer.f32(message.world_height);
     writer.u8(message.character_id);
+    writer.u8(message.talent_id);
     return writer.take();
 }
 
@@ -229,6 +242,7 @@ inline bool decode_welcome(Reader& reader, Welcome& message) {
     message.world_width = reader.f32();
     message.world_height = reader.f32();
     message.character_id = reader.u8();
+    message.talent_id = reader.u8();
     return reader.ok();
 }
 
@@ -266,6 +280,11 @@ inline std::vector<uint8_t> encode_snapshot(const Snapshot& message) {
         writer.f32(player.health);
         writer.f32(player.max_health);
         writer.u8(player.channeling ? 1 : 0);
+        writer.f32(player.attack_power);
+        writer.f32(player.defense_power);
+        writer.f32(player.move_speed);
+        writer.f32(player.health_regen);
+        writer.f32(player.mana_regen);
     }
     writer.u8(message.has_target ? 1 : 0);
     if (message.has_target) {
@@ -274,6 +293,8 @@ inline std::vector<uint8_t> encode_snapshot(const Snapshot& message) {
         writer.f32(message.target_flash);
         writer.f32(message.target_health);
         writer.f32(message.target_max_health);
+        writer.u8(message.target_electro_stacks);
+        writer.u8(message.target_slowed ? 1 : 0);
     }
     return writer.take();
 }
@@ -299,6 +320,11 @@ inline bool decode_snapshot(Reader& reader, Snapshot& message) {
         player.health = reader.f32();
         player.max_health = reader.f32();
         player.channeling = reader.u8() != 0;
+        player.attack_power = reader.f32();
+        player.defense_power = reader.f32();
+        player.move_speed = reader.f32();
+        player.health_regen = reader.f32();
+        player.mana_regen = reader.f32();
         if (!reader.ok()) {
             return false;
         }
@@ -312,6 +338,8 @@ inline bool decode_snapshot(Reader& reader, Snapshot& message) {
         message.target_flash = reader.f32();
         message.target_health = reader.f32();
         message.target_max_health = reader.f32();
+        message.target_electro_stacks = reader.u8();
+        message.target_slowed = reader.u8() != 0;
     }
     return reader.ok();
 }

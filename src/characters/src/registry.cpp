@@ -4,11 +4,14 @@
 
 #include "glory/characters/gloryn/gloryn.h"
 #include "glory/characters/meilun/meilun.h"
+#include "glory/characters/panyue/panyue.h"
+#include "glory/characters/raine/raine.h"
 
 namespace glory::characters {
 namespace {
 
-const Character* const kCharacters[] = {&gloryn::character(), &meilun::character()};
+const Character* const kCharacters[] = {&gloryn::character(), &meilun::character(),
+                                        &raine::character(), &panyue::character()};
 constexpr int kCharacterCount = static_cast<int>(sizeof(kCharacters) / sizeof(kCharacters[0]));
 
 } // namespace

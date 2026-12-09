@@ -105,6 +105,37 @@ void draw_skill_icon(glory::Renderer& renderer, glory::Vec2 center, float radius
             const float y = center.y + std::sin(t * kPi2) * r * 0.45f;
             renderer.fill_circle(x, y, 1.8f, {235, 250, 255, 220});
         }
+    } else if (kind == SkillIcon::Boomerang) {
+        // 回澜水刃：新月刀身 + 回旋箭头
+        const glory::Vec2 tip{center.x + r * 0.72f, center.y - r * 0.72f};
+        const glory::Vec2 heel{center.x - r * 0.7f, center.y + r * 0.7f};
+        const glory::Vec2 bulge{center.x + r * 0.35f, center.y + r * 0.35f};
+        renderer.fill_triangle(tip.x, tip.y, heel.x, heel.y, bulge.x, bulge.y,
+                               {accent.r, accent.g, accent.b, 235});
+        renderer.fill_triangle(tip.x, tip.y, heel.x, heel.y, center.x - r * 0.1f,
+                               center.y - r * 0.1f, {240, 252, 255, 210});
+        const float arrow_radius = r * 0.72f;
+        for (int i = 0; i < 2; ++i) {
+            const float a0 = -0.9f + static_cast<float>(i) * 3.14159f;
+            const float a1 = a0 + 1.3f;
+            renderer.draw_line(center.x + std::cos(a0) * arrow_radius,
+                               center.y + std::sin(a0) * arrow_radius,
+                               center.x + std::cos(a1) * arrow_radius,
+                               center.y + std::sin(a1) * arrow_radius, accent);
+        }
+        renderer.fill_circle(center.x, center.y, r * 0.1f, {235, 250, 255, 235});
+    } else if (kind == SkillIcon::Burst) {
+        // 潮涌新星：同心扩散环 + 放射水珠
+        renderer.draw_circle(center.x, center.y, r * 0.9f, accent, 40);
+        renderer.draw_circle(center.x, center.y, r * 0.62f, accent, 32);
+        renderer.draw_circle(center.x, center.y, r * 0.34f, accent, 24);
+        for (int i = 0; i < 8; ++i) {
+            const float angle = kPi2 * static_cast<float>(i) / 8.0f;
+            const glory::Vec2 d{std::cos(angle), std::sin(angle)};
+            const glory::Vec2 p = center + d * (r * 0.88f);
+            renderer.fill_circle(p.x, p.y, 2.2f, {235, 250, 255, 225});
+        }
+        renderer.fill_circle(center.x, center.y, r * 0.13f, accent);
     } else {
         // 法阵：多环 + 符文 + 中心漩涡
         renderer.draw_circle(center.x, center.y, r * 0.88f, accent, 40);
@@ -403,6 +434,138 @@ void draw_channel_beam(glory::Renderer& renderer, glory::Vec2 origin, float aim_
     const glory::Vec2 edge_d = end - perpendicular * half;
     renderer.draw_line(edge_a.x, edge_a.y, edge_b.x, edge_b.y, water(120.0f * pulse));
     renderer.draw_line(edge_c.x, edge_c.y, edge_d.x, edge_d.y, water(120.0f * pulse));
+}
+
+void draw_water_boomerang(glory::Renderer& renderer, glory::Vec2 origin, glory::Vec2 end,
+                          float speed, float width, float elapsed) {
+    const glory::Vec2 delta = end - origin;
+    const float length = delta.length();
+    if (length <= 0.5f || speed <= 0.0f) {
+        return;
+    }
+    const float out_duration = length / speed;
+    const float total = out_duration * 2.0f;
+    if (elapsed < 0.0f || elapsed > total) {
+        return;
+    }
+    const glory::Vec2 direction = delta * (1.0f / length);
+    const float half = width * 0.5f;
+
+    // 计算当前水刃位置：去程到最远点后原路返回
+    glory::Vec2 position;
+    bool returning = false;
+    if (elapsed <= out_duration) {
+        position = origin + delta * (elapsed / out_duration);
+    } else {
+        position = end - delta * ((elapsed - out_duration) / out_duration);
+        returning = true;
+    }
+
+    // 拖尾水痕
+    constexpr int kTrail = 7;
+    for (int i = 1; i <= kTrail; ++i) {
+        const float t = elapsed - static_cast<float>(i) * 0.035f;
+        if (t < 0.0f) {
+            continue;
+        }
+        glory::Vec2 p;
+        if (t <= out_duration) {
+            p = origin + delta * (t / out_duration);
+        } else {
+            p = end - delta * ((t - out_duration) / out_duration);
+        }
+        const float fade = 1.0f - static_cast<float>(i) / static_cast<float>(kTrail + 1);
+        renderer.fill_circle(p.x, p.y, half * 0.28f * fade + 1.5f, water(120.0f * fade));
+    }
+
+    // 光晕
+    renderer.draw_glow(position.x, position.y, half * 1.6f,
+                       returning ? glory::Color{120, 225, 255, 95}
+                                 : glory::Color{120, 205, 255, 85});
+
+    // 旋转新月刀身
+    const float spin = elapsed * (returning ? -20.0f : 20.0f);
+    for (int arm = 0; arm < 2; ++arm) {
+        const float base = spin + static_cast<float>(arm) * 3.14159265f;
+        const glory::Vec2 d{std::cos(base), std::sin(base)};
+        const glory::Vec2 tip = position + d * (half * 0.95f);
+        const glory::Vec2 side{-d.y, d.x};
+        const glory::Vec2 c0 = position + side * (half * 0.32f);
+        const glory::Vec2 c1 = position - side * (half * 0.32f);
+        renderer.fill_triangle(position.x, position.y, tip.x, tip.y, c0.x, c0.y, foam(210));
+        renderer.fill_triangle(position.x, position.y, tip.x, tip.y, c1.x, c1.y, water(190));
+    }
+    renderer.fill_circle(position.x, position.y, half * 0.36f, water(150));
+    renderer.fill_circle(position.x, position.y, half * 0.16f, foam(240));
+
+    // 环绕水珠
+    for (int i = 0; i < 4; ++i) {
+        const float angle = spin * 0.6f + static_cast<float>(i) * 1.5707963f;
+        const glory::Vec2 d{std::cos(angle), std::sin(angle)};
+        const glory::Vec2 p = position + d * (half * 1.05f);
+        renderer.fill_circle(p.x, p.y, 1.8f, foam(200));
+    }
+
+    // 最远点折返涟漪
+    if (std::abs(elapsed - out_duration) < 0.08f) {
+        const float t = std::abs(elapsed - out_duration) / 0.08f;
+        renderer.draw_circle(end.x, end.y, half * (0.6f + 0.6f * t),
+                             water(120.0f * (1.0f - t)), 24);
+    }
+}
+
+void draw_tidal_nova(glory::Renderer& renderer, glory::Vec2 center, float radius, float elapsed,
+                     float duration) {
+    if (duration <= 0.0f) {
+        return;
+    }
+    const float progress = std::clamp(elapsed / duration, 0.0f, 1.0f);
+    const float fade = 1.0f - progress;
+
+    // 底部光晕
+    renderer.draw_glow(center.x, center.y, radius * (0.9f + 0.4f * progress),
+                       {110, 210, 255, a8(95.0f * fade)});
+
+    // 扩散主环
+    for (int i = 0; i < 3; ++i) {
+        const float phase =
+            std::clamp(progress * 1.3f - static_cast<float>(i) * 0.12f, 0.0f, 1.0f);
+        if (phase <= 0.0f) {
+            continue;
+        }
+        const float rr = radius * (0.2f + 0.85f * phase);
+        const float alpha = (1.0f - phase) * fade;
+        renderer.draw_circle(center.x, center.y, rr, water(220.0f * alpha), 48);
+        renderer.draw_circle(center.x, center.y, rr * 0.9f, foam(130.0f * alpha), 44);
+    }
+
+    // 中心水花
+    renderer.fill_circle(center.x, center.y, radius * 0.28f * fade, water(120.0f * fade));
+    renderer.fill_circle(center.x, center.y, radius * 0.12f * fade, foam(200.0f * fade));
+
+    // 放射水珠
+    for (int i = 0; i < 16; ++i) {
+        const float angle = kPi2 * static_cast<float>(i) / 16.0f + 0.2f;
+        const glory::Vec2 d{std::cos(angle), std::sin(angle)};
+        const float distance = radius * (0.25f + 0.85f * progress);
+        const glory::Vec2 p = center + d * distance;
+        renderer.fill_circle(p.x, p.y, 2.2f * fade + 0.8f, water(190.0f * fade));
+        if (i % 2 == 0) {
+            const glory::Vec2 p2 = center + d * (distance * 0.82f);
+            renderer.fill_circle(p2.x, p2.y, 1.6f, foam(150.0f * fade));
+        }
+    }
+
+    // 上升水汽
+    for (int i = 0; i < 10; ++i) {
+        const float angle = hash01(i * 7 + 1) * kPi2 + elapsed * 1.2f;
+        const float rr = radius * (0.2f + 0.7f * hash01(i * 11 + 3));
+        const float rise = 22.0f * progress;
+        const glory::Vec2 p{center.x + std::cos(angle) * rr,
+                            center.y + std::sin(angle) * rr - rise};
+        renderer.fill_circle(p.x, p.y, 1.4f + 2.0f * hash01(i * 5 + 2),
+                             foam(120.0f * fade));
+    }
 }
 
 } // namespace glory::characters::meilun

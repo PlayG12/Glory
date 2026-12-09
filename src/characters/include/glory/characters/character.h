@@ -28,6 +28,9 @@ enum class SkillIcon : int {
     Wave = 5,    // 波浪墙
     Stream = 6,  // 魔力波
     Field = 7,   // 魔力法阵
+    Boomerang = 8, // 回旋水刃
+    Quake = 9,     // 地裂波
+    Shield = 10,   // 岩壁护盾
 };
 
 // 技能的作用形态：决定服务器如何生成与推进效果
@@ -36,12 +39,42 @@ enum class SkillEffectKind : int {
     MovingWave = 1,     // 向前移动的墙，经过时命中一次
     ChannelBeam = 2,    // 引导光束，按住左键持续
     PersistentZone = 3, // 固定位置持续范围，周期性结算
+    DelayedBurst = 4,   // 延迟引爆的一次性范围
+    BlinkBurst = 5,     // 瞬移到落点并范围爆发
+    DashStrike = 6,     // 向指定方向冲刺并对路径造成伤害
+    Boomerang = 7,      // 去程 + 回程的回旋投射物
+    PulseBurst = 8,     // 以自身为中心的多段脉冲爆发
 };
+
+// 天赋图标：角色补强项的通用图形
+enum class TalentIcon : int {
+    Flame = 0,
+    Burst = 1,
+    Shield = 2,
+    Heart = 3,
+    Flow = 4,
+    Focus = 5,
+    Swift = 6,
+    Bolt = 7,
+    Blade = 8,
+};
+
+// 单个天赋：展示名称、说明与图标样式
+struct TalentMetadata {
+    const char* name = "";
+    const char* description = "";
+    TalentIcon icon = TalentIcon::Blade;
+    uint8_t accent_r = 255;
+    uint8_t accent_g = 255;
+    uint8_t accent_b = 255;
+};
+
+constexpr int kTalentCount = 3;
 
 // 单个技能的元数据：展示文本、数值与图标样式。
 // 冷却、射程、范围都由角色自身提供，服务器与客户端共用同一份数据。
 struct SkillMetadata {
-    static constexpr int kMaxStatLines = 8;
+    static constexpr int kMaxStatLines = 9;
 
     const char* name = "";
     const char* description = "";
@@ -62,6 +95,19 @@ struct SkillMetadata {
     float tick_interval = 0.0f; // 持续伤害的结算间隔
     float mana_regen_debuff_ratio = 0.0f; // 命中后降低目标法力恢复速率
     float debuff_duration = 0.0f;
+
+    // 扩展机制：感电 / 减速 / 斩杀 / 延迟引爆
+    int electro_stacks = 0;           // 命中时附加的感电层数
+    float electro_duration = 0.0f;    // 感电持续时间
+    float consume_stack_bonus = 0.0f; // 普攻消耗 1 层感电时追加的伤害倍率
+    float slow_ratio = 0.0f;          // 命中减速比例（0 表示不减速）
+    float slow_duration = 0.0f;       // 减速持续时间
+    float stack_damage_bonus = 0.0f;  // 每层感电追加的伤害倍率
+    float execute_threshold = 0.0f;   // 斩杀生命阈值（0 表示无斩杀）
+    float execute_bonus = 0.0f;       // 触发斩杀时追加的伤害倍率
+    float delay = 0.0f;               // 延迟爆发技能的引爆延迟
+    float fx_duration = 0.0f;         // 客户端特效时长（不参与服务器冷却）
+    float buff_duration = 0.0f;       // 瞬时技能附带自身增益的持续时间
     // 引导类技能的分段每秒耗蓝
     static constexpr int kMaxManaPhases = 4;
     float mana_phase_seconds[kMaxManaPhases] = {};
@@ -76,13 +122,14 @@ struct SkillMetadata {
     const char* stat_lines[kMaxStatLines] = {};
 };
 
-// 一个角色的全部元数据：身份信息与四类技能
+// 一个角色的全部元数据：身份信息、四类技能与三个天赋
 struct CharacterMetadata {
     const char* id = "";
     const char* name = "";
     const char* subtitle = "";
     const char* role_text = "";
     SkillMetadata skills[kSkillSlotCount] = {};
+    TalentMetadata talents[kTalentCount] = {};
 };
 
 // 服务器结算一次技能所需的上下文

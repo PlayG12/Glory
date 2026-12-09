@@ -38,71 +38,66 @@ CharacterMetadata make_metadata() {
         skill.stat_count = 4;
     }
 
-    // 主要技能 Q：向前推进的波浪墙
+    // 主要技能 Q：去程 + 回程的回旋水刃
     {
         auto& skill = meta.skills[static_cast<int>(SkillSlot::SkillQ)];
-        skill.name = "潮汐之墙";
-        skill.description =
-            "向前方发射一道波浪墙，命中造成伤害并大幅降低目标的法力恢复速率。";
-        skill.cooldown = 6.0f;
-        skill.range = 4.0f * kMeter;
-        skill.width = 2.0f * kMeter;
-        skill.speed = 4.0f * kMeter;
-        skill.damage_ratio = 1.2f;
+        skill.name = "回澜水刃";
+        skill.description = "掷出一把回旋水刃，去程与回程各造成一次伤害，回程命中会减速目标。";
+        skill.cooldown = 6.5f;
+        skill.range = 6.0f * kMeter;
+        skill.width = 0.9f * kMeter;
+        skill.speed = 10.0f * kMeter;
+        skill.damage_ratio = 0.7f;
         skill.mana_cost = 45.0f;
-        skill.duration = 1.0f; // 4 米 / 4 米每秒
-        skill.effect = SkillEffectKind::MovingWave;
-        skill.mana_regen_debuff_ratio = 0.75f;
-        skill.debuff_duration = 5.0f;
-        skill.icon = SkillIcon::Wave;
-        skill.accent_r = 90;
-        skill.accent_g = 190;
+        skill.effect = SkillEffectKind::Boomerang;
+        skill.slow_ratio = 0.3f;
+        skill.slow_duration = 1.5f;
+        skill.fx_duration = 1.2f;
+        skill.icon = SkillIcon::Boomerang;
+        skill.accent_r = 120;
+        skill.accent_g = 210;
         skill.accent_b = 255;
-        skill.stat_lines[0] = "攻击宽度：2米";
-        skill.stat_lines[1] = "攻击距离：4米";
-        skill.stat_lines[2] = "波浪移速：4米/秒";
-        skill.stat_lines[3] = "波浪伤害：120%攻击力";
-        skill.stat_lines[4] = "法力恢复降低：75%";
-        skill.stat_lines[5] = "减益持续时间：5秒";
-        skill.stat_lines[6] = "冷却时间：6秒";
+        skill.stat_lines[0] = "攻击距离：6米";
+        skill.stat_lines[1] = "水刃宽度：0.9米";
+        skill.stat_lines[2] = "去程伤害：70%攻击力";
+        skill.stat_lines[3] = "回程伤害：70%攻击力";
+        skill.stat_lines[4] = "回程减速：30%";
+        skill.stat_lines[5] = "减速持续：1.5秒";
+        skill.stat_lines[6] = "冷却时间：6.5秒";
         skill.stat_lines[7] = "法力消耗：45";
         skill.stat_count = 8;
     }
 
-    // 次要技能 E：长按左键引导的水魔力波
+    // 次要技能 E：以自身为中心的潮涌新星
     {
         auto& skill = meta.skills[static_cast<int>(SkillSlot::SkillE)];
-        skill.name = "水灵波";
+        skill.name = "潮涌新星";
         skill.description =
-            "向前方持续引导水灵波，对水灵波内所有目标周期性造成伤害。";
-        skill.cooldown = 10.0f;
-        skill.range = 5.0f * kMeter;
-        skill.width = 0.4f * kMeter;
-        skill.damage_ratio = 0.5f;
-        skill.tick_interval = 0.5f;
-        skill.duration = 10.0f;
-        skill.mana_cost = 0.0f; // 引导期间按秒扣除
-        skill.effect = SkillEffectKind::ChannelBeam;
-        skill.icon = SkillIcon::Stream;
+            "以自身为中心爆发一圈潮汐水浪，对范围内目标造成伤害并减速，命中后短暂提升自身移速。";
+        skill.cooldown = 9.0f;
+        skill.range = 0.0f;
+        skill.radius = 2.6f * kMeter;
+        skill.damage_ratio = 1.0f;
+        skill.mana_cost = 55.0f;
+        skill.effect = SkillEffectKind::Instant;
+        skill.slow_ratio = 0.35f;
+        skill.slow_duration = 2.0f;
+        skill.buff_move_speed_ratio = 0.25f;
+        skill.buff_duration = 2.0f;
+        skill.fx_duration = 0.6f;
+        skill.icon = SkillIcon::Burst;
         skill.accent_r = 120;
-        skill.accent_g = 225;
+        skill.accent_g = 215;
         skill.accent_b = 255;
-        // 0-3 秒 20/秒，3-7 秒 25/秒，7-10 秒 35/秒
-        skill.mana_phase_count = 3;
-        skill.mana_phase_seconds[0] = 3.0f;
-        skill.mana_phase_per_second[0] = 20.0f;
-        skill.mana_phase_seconds[1] = 4.0f;
-        skill.mana_phase_per_second[1] = 25.0f;
-        skill.mana_phase_seconds[2] = 3.0f;
-        skill.mana_phase_per_second[2] = 35.0f;
-        skill.stat_lines[0] = "攻击宽度：0.4米";
-        skill.stat_lines[1] = "攻击距离：5米";
-        skill.stat_lines[2] = "魔力波伤害：50%攻击力";
-        skill.stat_lines[3] = "伤害间隔：0.5秒";
-        skill.stat_lines[4] = "最大持续时间：10秒";
-        skill.stat_lines[5] = "冷却时间：10秒";
-        skill.stat_lines[6] = "耗蓝：0-3秒20/秒，3-7秒25/秒，7-10秒35/秒";
-        skill.stat_count = 7;
+        skill.stat_lines[0] = "作用半径：2.6米";
+        skill.stat_lines[1] = "水环伤害：100%攻击力";
+        skill.stat_lines[2] = "减速：35%";
+        skill.stat_lines[3] = "减速持续：2秒";
+        skill.stat_lines[4] = "自身移速提升：25%";
+        skill.stat_lines[5] = "移速提升持续：2秒";
+        skill.stat_lines[6] = "冷却时间：9秒";
+        skill.stat_lines[7] = "法力消耗：55";
+        skill.stat_count = 8;
     }
 
     // 核心技能 R：持续伤害的魔力法阵
@@ -131,6 +126,28 @@ CharacterMetadata make_metadata() {
         skill.stat_lines[6] = "法力消耗：150";
         skill.stat_count = 7;
     }
+    // 天赋
+    meta.talents[0].name = "潮汐共鸣";
+    meta.talents[0].description = "技能命中使目标减速 20%，持续 1.5 秒。";
+    meta.talents[0].icon = TalentIcon::Flow;
+    meta.talents[0].accent_r = 100;
+    meta.talents[0].accent_g = 200;
+    meta.talents[0].accent_b = 255;
+
+    meta.talents[1].name = "深蓝之息";
+    meta.talents[1].description = "法力上限 +60，法力回复速度 +20%。";
+    meta.talents[1].icon = TalentIcon::Focus;
+    meta.talents[1].accent_r = 70;
+    meta.talents[1].accent_g = 150;
+    meta.talents[1].accent_b = 255;
+
+    meta.talents[2].name = "回流";
+    meta.talents[2].description = "「回澜水刃」回程命中时回复 20 点法力，并减少「潮涌新星」1 秒冷却。";
+    meta.talents[2].icon = TalentIcon::Swift;
+    meta.talents[2].accent_r = 120;
+    meta.talents[2].accent_g = 225;
+    meta.talents[2].accent_b = 255;
+
     return meta;
 }
 

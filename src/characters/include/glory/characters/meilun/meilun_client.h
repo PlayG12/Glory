@@ -18,6 +18,14 @@ void draw_attack_crystal(Renderer& renderer, Vec2 center, float aim_angle, float
 void draw_wave_wall(Renderer& renderer, Vec2 start, Vec2 end, float width, float elapsed,
                     float duration);
 
+// Q：去程 + 回程的回旋水刃
+void draw_water_boomerang(Renderer& renderer, Vec2 origin, Vec2 end, float speed, float width,
+                          float elapsed);
+
+// E：以自身为中心的潮涌新星
+void draw_tidal_nova(Renderer& renderer, Vec2 center, float radius, float elapsed,
+                     float duration);
+
 // R：地面魔力法阵
 void draw_magic_zone(Renderer& renderer, Vec2 center, float radius, float elapsed,
                      float duration);

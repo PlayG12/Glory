@@ -32,6 +32,7 @@ private:
         Vec2 move;
         float aim_angle = 0.0f;
         uint8_t character_id = 0; // 角色注册表索引
+        uint8_t talent_id = 0;    // 已装备的天赋索引
         float attack_cooldown = 0.0f;
         float skill_q_cooldown = 0.0f;
         float skill_e_cooldown = 0.0f;
@@ -72,11 +73,24 @@ private:
         float attack_elapsed = 0.0f;
         float attack_hit_delay = -1.0f; // 秒；<0 表示本次攻击不会命中
         bool attack_hit_done = false;
+
+        // 磐岳：岩甲层数
+        int rock_stacks = 0;
+        float rock_remaining = 0.0f;
+
+        // 磐岳：磐石壁垒光环（跟随施法者）
+        float aura_remaining = 0.0f;
+        float aura_tick_timer = 0.0f;
+        float aura_tick_interval = 0.0f;
+        float aura_radius = 0.0f;
+        float aura_damage_ratio = 0.0f;
+        float aura_slow_ratio = 0.0f;
+        float aura_slow_duration = 0.0f;
     };
 
     // 服务器推进中的技能效果：移动墙 / 固定持续范围
     struct ActiveEffect {
-        enum class Kind { Wave, Zone };
+        enum class Kind { Wave, Zone, Boomerang };
         Kind kind = Kind::Wave;
         Vec2 position;
         float aim_angle = 0.0f;
@@ -93,6 +107,22 @@ private:
         bool hit_done = false;
         float mana_regen_debuff_ratio = 0.0f;
         float debuff_duration = 0.0f;
+        // 扩展机制：结算时附加的感电与减速
+        int electro_stacks = 0;
+        float electro_duration = 0.0f;
+        int electro_max_stacks = config::kElectroMaxStacks;
+        float electro_per_stack = config::kElectroDamagePerStack;
+        float slow_ratio = 0.0f;
+        float slow_duration = 0.0f;
+        float stun_duration = 0.0f;
+        // 天赋附加：命中时施加减速 / 回旋水刃归属者
+        bool tidal_slow_on_hit = false;
+        uint32_t owner_id = 0;
+        // 回旋投射物
+        Vec2 origin;
+        bool returning = false;
+        bool outbound_hit_done = false;
+        bool return_hit_done = false;
     };
 
     void handle_event(const NetEvent& event);
@@ -105,10 +135,35 @@ private:
 
     // 按玩家当前（含增益）攻击力结算一次技能伤害并扣除靶子血量
     float effective_attack(const Player& player) const;
-    float compute_damage_from_attack(float attack_power, float damage_ratio) const;
+    float compute_damage_from_attack(float attack_power, float damage_ratio,
+                                     float extra_multiplier = 1.0f) const;
     float compute_skill_damage(const Player& player, float damage_ratio) const;
-    void apply_damage_from_attack(float attack_power, float damage_ratio);
-    void apply_target_damage(const Player& player, float damage_ratio);
+    void apply_damage_from_attack(float attack_power, float damage_ratio,
+                                  float extra_multiplier = 1.0f);
+    void apply_target_damage(const Player& player, float damage_ratio,
+                             float extra_multiplier = 1.0f);
+
+    // 感电层数带来的伤害增幅倍率
+    float electro_multiplier() const;
+    // 给靶子叠加感电 / 施加减速
+    void apply_electro(int stacks, float duration, int max_stacks, float per_stack);
+    void apply_slow(float ratio, float duration);
+    // 直接对靶子造成固定伤害（天赋附加效果）
+    void apply_flat_damage(float amount);
+
+    // 天赋相关
+    bool has_talent(const Player& player, const char* character_id, int talent_index) const;
+    float skill_damage_multiplier(const Player& player) const;
+    float talent_q_cooldown_multiplier(const Player& player) const;
+    int talent_electro_max_stacks(const Player& player) const;
+    float talent_electro_per_stack(const Player& player) const;
+    // 技能命中后的天赋附加效果（如梅伦减速）
+    void on_skill_hit(const Player& player);
+
+    // 角色判定与磐岳岩甲
+    bool is_character(const Player& player, const char* character_id) const;
+    int rock_max_stacks(const Player& player) const;
+    void gain_rock_stack(Player& player);
 
     // 结束引导并开始冷却
     void end_channel(Player& player);
@@ -127,6 +182,12 @@ private:
     // 靶子的法力恢复减益（当前靶子没有法力，保留以满足技能语义）
     float target_mana_regen_debuff_remaining_ = 0.0f;
     float target_mana_regen_multiplier_ = 1.0f;
+    // 靶子的感电与减速状态
+    int target_electro_stacks_ = 0;
+    float target_electro_remaining_ = 0.0f;
+    float target_electro_per_stack_ = config::kElectroDamagePerStack;
+    float target_slow_remaining_ = 0.0f;
+    float target_slow_ratio_ = 0.0f;
     net::SurroundingsType surroundings_ = net::SurroundingsType::Fire;
     uint32_t tick_ = 0;
     uint16_t port_ = 0;

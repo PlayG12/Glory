@@ -4,7 +4,7 @@
 
 namespace glory::config {
 
-constexpr uint16_t kProtocolVersion = 11;
+constexpr uint16_t kProtocolVersion = 14;
 constexpr uint16_t kDefaultPort = 7777;
 
 constexpr int kMaxClients = 32;
@@ -35,6 +35,10 @@ constexpr float kTargetMaxHealth = 2000.0f;
 constexpr float kTargetDefense = 0.0f;
 // 对局中基础法力恢复（每分钟）
 constexpr float kBaseManaRegenPerMinute = 50.0f;
+
+// 感电：每层提升对该目标的伤害，并限制最大层数
+constexpr float kElectroDamagePerStack = 0.05f;
+constexpr int kElectroMaxStacks = 3;
 
 // 次要技能 E：向朝向冲刺 4m，路径碰撞造成伤害
 constexpr float kSkillDashDistance = 320.0f;

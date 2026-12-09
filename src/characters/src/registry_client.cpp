@@ -4,12 +4,16 @@
 
 #include "glory/characters/gloryn/gloryn_client_character.h"
 #include "glory/characters/meilun/meilun_client_character.h"
+#include "glory/characters/panyue/panyue_client_character.h"
+#include "glory/characters/raine/raine_client_character.h"
 
 namespace glory::characters {
 namespace {
 
 const CharacterClient* const kCharacterClients[] = {&gloryn::character_client(),
-                                                    &meilun::character_client()};
+                                                    &meilun::character_client(),
+                                                    &raine::character_client(),
+                                                    &panyue::character_client()};
 constexpr int kCharacterClientCount =
     static_cast<int>(sizeof(kCharacterClients) / sizeof(kCharacterClients[0]));
 
